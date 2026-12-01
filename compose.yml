@@ -1,0 +1,58 @@
+name: cubic
+
+services:
+  tailscale:
+    image: tailscale/tailscale:latest
+    restart: unless-stopped
+
+    entrypoint: ["tailscaled"]
+
+    command:
+      - "--tun=userspace-networking"
+      - "--statedir=/var/lib/tailscale"
+      - "--socket=/var/run/tailscale/tailscaled.sock"
+      - "--outbound-http-proxy-listen=127.0.0.1:1055"
+
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+      - tailscale-socket:/var/run/tailscale
+
+    ports:
+      - "127.0.0.1:${LOCAL_HTTP_PORT:-3000}:3000"
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    restart: unless-stopped
+    init: true
+
+    network_mode: "service:tailscale"
+
+    depends_on:
+      tailscale:
+        condition: service_started
+        restart: true
+
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: "3000"
+      DATA_DIR: /var/lib/cubiculo
+      STORAGE_ROOT: /storage
+      TAILSCALE_SOCKET: /var/run/tailscale/tailscaled.sock
+      TAILNET_PROXY_URL: http://127.0.0.1:1055
+
+    volumes:
+      - app-data:/var/lib/cubiculo
+      - tailscale-socket:/var/run/tailscale
+
+      - type: bind
+        source: ${HOST_STORAGE_DIR:-./storage}
+        target: /storage
+
+volumes:
+  app-data:
+  tailscale-state:
+  tailscale-socket:
