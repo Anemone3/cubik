@@ -1,11 +1,9 @@
 import { Module } from '@nestjs/common';
-import { AppController } from './app.controller.js';
-import { AppService } from './app.service.js';
-import { PairingModule } from './pairing/pairing.module.js';
+
+import { PairingModule } from './modules/pairing/pairing.module';
+import { InitializerModule } from './config/initializer/initializer.module';
 
 @Module({
-  imports: [PairingModule],
-  controllers: [AppController],
-  providers: [AppService],
+  imports: [InitializerModule, PairingModule],
 })
 export class AppModule {}
