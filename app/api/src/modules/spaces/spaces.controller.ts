@@ -7,6 +7,7 @@ import {
   HttpCode,
   Param,
   Post,
+  Put,
   StandardSchemaValidationPipe,
   UsePipes,
 } from '@nestjs/common';
@@ -14,7 +15,9 @@ import {
 import {
   createSpaceSchema,
   spaceIdSchema,
+  updateSpaceSchema,
   type CreateSpace,
+  type UpdateSpace,
 } from './spaces.schema';
 import { SpacesService } from './spaces.service';
 
@@ -55,6 +58,16 @@ export class SpacesController {
         'X-Accel-Buffering': 'no',
       },
     });
+  }
+
+  /** Replaces the name, the kinds of file and the limits. The folder stays. */
+  @Put(':id')
+  @Header('Cache-Control', 'no-store')
+  update(
+    @Param('id', { schema: spaceIdSchema }) id: string,
+    @Body({ schema: updateSpaceSchema }) input: UpdateSpace,
+  ) {
+    return this.spacesService.update(id, input);
   }
 
   @Delete(':id')

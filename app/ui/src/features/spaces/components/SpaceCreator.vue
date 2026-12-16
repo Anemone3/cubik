@@ -3,30 +3,20 @@ import { computed, onMounted } from 'vue'
 
 import Alert from '@/shared/ui/Alert.vue'
 import Button from '@/shared/ui/Button.vue'
-import Chip from '@/shared/ui/Chip.vue'
 import Icon from '@/shared/ui/Icon.vue'
 import { ICON } from '@/shared/ui/icons'
 import Spinner from '@/shared/ui/Spinner.vue'
 import TextField from '@/shared/ui/TextField.vue'
 
-import { FILE_KIND_LABELS, FOLDER_FIELD } from '../spaces.messages'
+import { FOLDER_FIELD } from '../spaces.messages'
 import { useSpacesStore } from '../spaces.store'
 import { useSpaceCreation } from '../useSpaceCreation'
 import SpaceConsole from './SpaceConsole.vue'
+import SpaceLimitFields from './SpaceLimitFields.vue'
 
 const store = useSpacesStore()
-const {
-  draft,
-  phase,
-  lines,
-  error,
-  folderMissing,
-  limitErrors,
-  isBusy,
-  canSubmit,
-  toggleKind,
-  submit,
-} = useSpaceCreation()
+const { draft, phase, lines, error, folderMissing, limitErrors, isBusy, canSubmit, submit } =
+  useSpaceCreation()
 
 const folderField = computed(() => FOLDER_FIELD[store.options.data?.hostOs ?? 'linux'])
 
@@ -63,48 +53,14 @@ onMounted(async () => {
           hint="Si no existe, Cubik puede crearla. Mejor si está vacía: Cubik no importa ni sincroniza lo que tenga dentro."
         />
 
-        <div>
-          <p id="kinds-label" class="mb-2 text-body-sm text-fg-muted">Tipos de archivo</p>
-          <div role="group" aria-labelledby="kinds-label" class="flex flex-wrap gap-2">
-            <Chip :selected="draft.allowedKinds.length === 0" @click="draft.allowedKinds = []">
-              Cualquiera
-            </Chip>
-            <Chip
-              v-for="kind in store.options.data?.fileKinds ?? []"
-              :key="kind"
-              :selected="draft.allowedKinds.includes(kind)"
-              @click="toggleKind(kind)"
-            >
-              {{ FILE_KIND_LABELS[kind] }}
-            </Chip>
-          </div>
-        </div>
-
-        <div>
-          <p class="mb-3 text-body-sm text-fg-muted">
-            Límites. Déjalos vacíos para no poner límite.
-          </p>
-          <div class="grid gap-4 sm:grid-cols-3">
-            <TextField
-              v-model="draft.maxGigabytes"
-              label="Espacio máximo (GB)"
-              placeholder="Sin límite"
-              :error="limitErrors.maxGigabytes"
-            />
-            <TextField
-              v-model="draft.maxFiles"
-              label="Cantidad de archivos"
-              placeholder="Sin límite"
-              :error="limitErrors.maxFiles"
-            />
-            <TextField
-              v-model="draft.maxFileMegabytes"
-              label="Tamaño por archivo (MB)"
-              placeholder="Sin límite"
-              :error="limitErrors.maxFileMegabytes"
-            />
-          </div>
-        </div>
+        <SpaceLimitFields
+          v-model:allowed-kinds="draft.allowedKinds"
+          v-model:max-gigabytes="draft.maxGigabytes"
+          v-model:max-files="draft.maxFiles"
+          v-model:max-file-megabytes="draft.maxFileMegabytes"
+          :file-kinds="store.options.data?.fileKinds ?? []"
+          :errors="limitErrors"
+        />
       </fieldset>
 
       <Alert v-if="error" :message="error" />

@@ -1,4 +1,4 @@
-import { apiUrl, getJson, HttpError, postJson, deleteResource } from '@/shared/lib/http'
+import { apiUrl, deleteResource, getJson, HttpError, postJson, putJson } from '@/shared/lib/http'
 
 export type FileKind = 'images' | 'videos' | 'audio' | 'documents' | 'archives' | 'other'
 
@@ -50,6 +50,14 @@ export function listSpaces(): Promise<Space[]> {
 
 export function createSpace(input: SpaceInput): Promise<Space> {
   return postJson<Space>('/spaces', input)
+}
+
+/** What can change after a Space exists: everything but its folder. */
+export type SpaceUpdate = Omit<SpaceSettings, 'path'>
+
+/** The Space restarts to take the change, which lasts about a second. */
+export function updateSpace(id: string, input: SpaceUpdate): Promise<Space> {
+  return putJson<Space>(`/spaces/${id}`, input)
 }
 
 /** Removes the Space from Cubik. Its folder and files stay on the disk. */

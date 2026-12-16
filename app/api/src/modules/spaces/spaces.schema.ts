@@ -15,13 +15,15 @@ export const FILE_KINDS = [
 export type FileKind = (typeof FILE_KINDS)[number];
 
 const limit = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const name = z.string().trim().min(1).max(60);
+const allowedKinds = z.array(z.enum(FILE_KINDS)).max(FILE_KINDS.length);
 
-/** What a Space is. Chosen once, when it is created. */
+/** What a Space is. */
 const spaceSettingsSchema = z.object({
-  name: z.string().trim().min(1).max(60),
+  name,
   path: z.string().trim().min(1).max(1024),
   /** Empty means any kind of file. */
-  allowedKinds: z.array(z.enum(FILE_KINDS)).max(FILE_KINDS.length).default([]),
+  allowedKinds: allowedKinds.default([]),
   /** `null` means no limit. */
   maxBytes: limit.nullable().default(null),
   maxFiles: limit.nullable().default(null),
@@ -34,6 +36,20 @@ export const createSpaceSchema = spaceSettingsSchema.extend({
 });
 
 export type CreateSpace = z.infer<typeof createSpaceSchema>;
+
+/**
+ * What can change after a Space exists: everything but its folder. Every
+ * field is required, so a field left out is never taken for "no limit".
+ */
+export const updateSpaceSchema = z.object({
+  name,
+  allowedKinds,
+  maxBytes: limit.nullable(),
+  maxFiles: limit.nullable(),
+  maxFileBytes: limit.nullable(),
+});
+
+export type UpdateSpace = z.infer<typeof updateSpaceSchema>;
 
 export const spaceIdSchema = z.string().regex(/^[a-f0-9]{12}$/);
 

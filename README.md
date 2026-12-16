@@ -229,6 +229,7 @@ dashboard y ve el registro de la creación en vivo.
 | `GET /spaces/options` | Sistema operativo del equipo, si se pueden crear espacios, carpeta sugerida y raíces permitidas |
 | `GET /spaces` | Espacios con su estado (`starting`, `ready`, `stopped`, `failed`) y uso de disco |
 | `POST /spaces` | Crea el contenedor. Recibe nombre, carpeta, tipos de archivo, límites y `createFolder` para crear la carpeta si falta |
+| `PUT /spaces/:id` | Cambia nombre, tipos de archivo y límites. La carpeta no se puede cambiar |
 | `GET /spaces/:id/logs` | Registro del espacio en texto plano, en vivo |
 | `DELETE /spaces/:id` | Quita el contenedor. La carpeta y sus archivos no se tocan |
 
@@ -241,6 +242,11 @@ Cómo funciona:
 - **La configuración viaja en el contenedor**, en etiquetas. No hay una copia en
   SQLite que pueda desalinearse de lo que Docker tiene en marcha. Falta
   relacionar cada espacio con `storage_locations` cuando existan los archivos.
+- **Editar un espacio reemplaza su contenedor.** Docker no permite cambiar las
+  etiquetas de un contenedor, así que `PUT /spaces/:id` lo crea de nuevo con la
+  misma carpeta y el mismo secreto. El espacio se reinicia alrededor de un
+  segundo. Si la creación falla, se restaura el contenedor anterior. La carpeta
+  y sus archivos no se tocan, aunque queden por encima de un límite nuevo.
 - **Estrategia por sistema operativo.** El contenedor siempre ve Linux, así que
   quien arranca Cubik indica el sistema real en `CUBIK_HOST_OS`. `make up` lo
   detecta; sin make, el Root reconoce Windows por la variable `OS` del equipo.

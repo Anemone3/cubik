@@ -1,4 +1,4 @@
-name: cubic
+name: cubik
 
 services:
   tailscale:

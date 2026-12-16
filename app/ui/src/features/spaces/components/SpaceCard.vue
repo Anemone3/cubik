@@ -4,6 +4,7 @@ import { computed, onUnmounted, ref } from 'vue'
 import { formatBytes } from '@/shared/lib/format'
 import Alert from '@/shared/ui/Alert.vue'
 import Button from '@/shared/ui/Button.vue'
+import Drawer from '@/shared/ui/Drawer.vue'
 import Icon from '@/shared/ui/Icon.vue'
 import { ICON } from '@/shared/ui/icons'
 import Modal from '@/shared/ui/Modal.vue'
@@ -12,6 +13,7 @@ import { followSpaceLogs, type Space } from '../spaces.api'
 import { FILE_KIND_LABELS, SPACE_STATE_LABELS, spaceProblemOf } from '../spaces.messages'
 import { useSpacesStore } from '../spaces.store'
 import SpaceConsole from './SpaceConsole.vue'
+import SpaceEditor from './SpaceEditor.vue'
 
 const props = defineProps<{ space: Space }>()
 
@@ -21,6 +23,7 @@ const lines = ref<string[]>([])
 const isLogOpen = ref(false)
 const isFollowing = ref(false)
 const isConfirmingRemoval = ref(false)
+const isEditing = ref(false)
 const error = ref<string | null>(null)
 
 let logs: AbortController | undefined
@@ -128,11 +131,30 @@ onUnmounted(() => logs?.abort())
     <SpaceConsole v-if="isLogOpen" :lines="lines" :busy="isFollowing && lines.length === 0" />
 
     <footer class="flex flex-wrap gap-2">
-      <Button variant="outlined" @click="toggleLog">
+      <Button variant="outlined" @click="isEditing = true">Editar</Button>
+      <Button variant="text" @click="toggleLog">
         {{ isLogOpen ? 'Ocultar registro' : 'Ver registro' }}
       </Button>
       <Button variant="text" @click="isConfirmingRemoval = true">Quitar espacio</Button>
     </footer>
+
+    <Drawer
+      :open="isEditing"
+      :title="`Editar «${space.name}»`"
+      subtitle="Cambia el nombre, qué se puede guardar y cuánto."
+      width="min(36rem, 100vw)"
+      @close="isEditing = false"
+    >
+      <div class="flex-1 overflow-y-auto px-5 py-5">
+        <!-- Mounted on open, so the form always starts from what the Space has. -->
+        <SpaceEditor
+          v-if="isEditing"
+          :space="space"
+          @saved="isEditing = false"
+          @cancel="isEditing = false"
+        />
+      </div>
+    </Drawer>
 
     <Modal
       :open="isConfirmingRemoval"

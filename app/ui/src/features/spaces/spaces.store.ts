@@ -8,9 +8,11 @@ import {
   deleteSpace,
   getSpaceOptions,
   listSpaces,
+  updateSpace,
   type Space,
   type SpaceInput,
   type SpaceOptions,
+  type SpaceUpdate,
 } from './spaces.api'
 
 /**
@@ -51,10 +53,16 @@ export const useSpacesStore = defineStore('spaces', () => {
     return space
   }
 
+  /** Throws when the Root refuses, so the caller can word the failure. */
+  async function update(id: string, input: SpaceUpdate): Promise<void> {
+    await updateSpace(id, input)
+    await load()
+  }
+
   async function remove(id: string): Promise<void> {
     await deleteSpace(id)
     await load()
   }
 
-  return { spaces, options, hasSpaces, canCreate, load, loadOptions, create, remove }
+  return { spaces, options, hasSpaces, canCreate, load, loadOptions, create, update, remove }
 })

@@ -32,6 +32,7 @@ import {
   type SpaceProblem,
   type SpaceState,
   type SpaceUsage,
+  type UpdateSpace,
 } from './spaces.schema';
 
 const CONTAINER_PREFIX = 'cubik-space-';
@@ -183,6 +184,28 @@ export class SpacesService implements OnApplicationBootstrap {
     return { ...config, id, state: 'starting', usage: null };
   }
 
+  /**
+   * Changes the name, the kinds of file and the limits of a Space. Its folder
+   * never changes. The Space restarts, which takes about a second.
+   */
+  async update(id: string, input: UpdateSpace): Promise<Space> {
+    await this.requireSpace(id);
+
+    const name = `${CONTAINER_PREFIX}${id}`;
+
+    try {
+      const config = await this.recreate(
+        name,
+        await this.docker.inspectContainer(name),
+        input,
+      );
+
+      return { ...config, id, state: 'starting', usage: null };
+    } catch (error) {
+      throw this.translate(error);
+    }
+  }
+
   /** Removes the container only. The folder and its files stay on the disk. */
   async remove(id: string): Promise<void> {
     await this.requireSpace(id);
@@ -215,28 +238,65 @@ export class SpacesService implements OnApplicationBootstrap {
       } catch {
         // Typically its network was removed and created again, which a
         // container cannot follow. Everything needed to rebuild it is on it.
-        await this.recreate(name, details);
+        // One Space that cannot come back must not keep the others down.
+        await this.recreate(name, details).catch((error: unknown) =>
+          this.logger.warn(
+            `Could not start Space ${name}: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
       }
     }
   }
 
+  /**
+   * Builds the container again, identical except for what `changes` says. A
+   * container's labels cannot be edited, and they are where a Space keeps what
+   * it is, so changing a Space means replacing its container. The folder, its
+   * mount and the Space's secret stay the same.
+   *
+   * Throws when the container does not carry what is needed to rebuild it.
+   */
   private async recreate(
     name: string,
     details: ContainerDetails,
-  ): Promise<void> {
-    const config = this.readConfig(details);
+    changes: Partial<SpaceConfig> = {},
+  ): Promise<SpaceConfig> {
+    const current = this.readConfig(details);
     const token = this.readToken(details);
     // Mounted from exactly where it was, not from what the rules say today.
     const source = details.HostConfig.Mounts?.[0]?.Source;
-    if (!config || !token || !source) return;
+
+    if (!current || !token || !source) {
+      throw new SpaceException(
+        'docker_failed',
+        `${name} cannot be rebuilt: its container is incomplete`,
+      );
+    }
+
+    const next = { ...current, ...changes };
+    const build = async (config: SpaceConfig) => {
+      await this.docker.createContainer(
+        name,
+        this.containerSpec(config, source, { token }),
+      );
+      await this.docker.startContainer(name);
+    };
 
     await this.docker.removeContainer(name);
-    await this.docker.createContainer(
-      name,
-      this.containerSpec(config, source, { token }),
-    );
-    await this.docker.startContainer(name);
+
+    try {
+      await build(next);
+    } catch (error) {
+      // The old container is gone. Put the Space back as it was rather than
+      // lose it over a change that did not go through.
+      await this.docker.removeContainer(name).catch(() => undefined);
+      await build(current).catch(() => undefined);
+      throw error;
+    }
+
     this.logger.log(`Recreated Space ${name}`);
+
+    return next;
   }
 
   /**
