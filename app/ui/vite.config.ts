@@ -13,4 +13,14 @@ export default defineConfig({
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
+  server: {
+    // Same contract as nginx in Docker: the UI calls `/api/*` and the prefix is
+    // stripped before the request reaches the Root.
+    proxy: {
+      "/api": {
+        target: process.env.CUBIK_API_URL ?? "http://127.0.0.1:3000",
+        rewrite: (path) => path.replace(/^\/api/, ""),
+      },
+    },
+  },
 });

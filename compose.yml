@@ -2,23 +2,61 @@ name: cubic
 
 services:
   tailscale:
-    image: tailscale/tailscale:latest
+    image: tailscale/tailscale:v1.106.4
     restart: unless-stopped
+    init: true
 
-    entrypoint: ["tailscaled"]
-
+    # The image's default boot (containerboot) exits when nobody signs in within
+    # 60 seconds. Each exit restarts this container, which replaces the login
+    # link and cuts off the services that share its network. Running tailscaled
+    # directly keeps one link valid for as long as the sign-in takes.
+    entrypoint: ["/bin/sh", "-ec"]
     command:
-      - "--tun=userspace-networking"
-      - "--statedir=/var/lib/tailscale"
-      - "--socket=/var/run/tailscale/tailscaled.sock"
-      - "--outbound-http-proxy-listen=127.0.0.1:1055"
+      - |
+        (
+          until tailscale --socket="$$TS_SOCKET" status --json >/dev/null 2>&1; do sleep 0.5; done
+          exec tailscale --socket="$$TS_SOCKET" up --reset --hostname="$$TS_HOSTNAME" --accept-dns=false $${TS_AUTHKEY:+--auth-key="$$TS_AUTHKEY"}
+        ) &
+        exec tailscaled --tun=userspace-networking --statedir="$$TS_STATE_DIR" --socket="$$TS_SOCKET" --outbound-http-proxy-listen="$$TS_OUTBOUND_HTTP_PROXY_LISTEN"
+
+    environment:
+      TS_AUTHKEY: "${TS_AUTHKEY:-}"
+      TS_HOSTNAME: "${TAILSCALE_HOSTNAME:-cubik-root}"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SOCKET: /var/run/tailscale/tailscaled.sock
+      TS_OUTBOUND_HTTP_PROXY_LISTEN: 127.0.0.1:1055
 
     volumes:
       - tailscale-state:/var/lib/tailscale
       - tailscale-socket:/var/run/tailscale
 
     ports:
-      - "127.0.0.1:${LOCAL_HTTP_PORT:-3000}:3000"
+      # Dashboard (UI). This is the address to open in the browser.
+      - "${LOCAL_HTTP_HOST:-127.0.0.1}:${LOCAL_UI_PORT:-8080}:8080"
+      # Root API.
+      - "${LOCAL_HTTP_HOST:-127.0.0.1}:${LOCAL_HTTP_PORT:-3000}:3000"
+
+    healthcheck:
+      test: ["CMD-SHELL", "tailscale --socket=\"$$TS_SOCKET\" status --json --peers=false >/dev/null"]
+      interval: 10s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+
+  # Docker creates a missing bind-mount folder owned by root, and the Root runs
+  # as the unprivileged `node` user. This one-shot step hands the folder over
+  # before the Root starts, so a first `docker compose up` works on Linux too.
+  storage-init:
+    image: node:24-bookworm-slim
+    user: "0:0"
+    network_mode: none
+    restart: "no"
+    command: ["chown", "node:node", "/storage"]
+
+    volumes:
+      - type: bind
+        source: ${HOST_STORAGE_DIR:-./storage}
+        target: /storage
 
   app:
     build:
@@ -31,6 +69,8 @@ services:
     network_mode: "service:tailscale"
 
     depends_on:
+      storage-init:
+        condition: service_completed_successfully
       tailscale:
         condition: service_started
         restart: true
@@ -43,14 +83,33 @@ services:
       STORAGE_ROOT: /storage
       TAILSCALE_SOCKET: /var/run/tailscale/tailscaled.sock
       TAILNET_PROXY_URL: http://127.0.0.1:1055
+      TAILSCALE_TIMEOUT_MS: "${TAILSCALE_TIMEOUT_MS:-5000}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+      TZ: "${TZ:-UTC}"
 
     volumes:
+      # Root identity and SQLite stay together in this Docker-managed volume.
       - app-data:/var/lib/cubiculo
       - tailscale-socket:/var/run/tailscale
 
       - type: bind
         source: ${HOST_STORAGE_DIR:-./storage}
         target: /storage
+
+  ui:
+    build:
+      context: .
+      dockerfile: app/ui/Dockerfile
+
+    restart: unless-stopped
+
+    # Same network namespace as the Root: nginx proxies /api to 127.0.0.1:3000.
+    network_mode: "service:tailscale"
+
+    depends_on:
+      tailscale:
+        condition: service_started
+        restart: true
 
 volumes:
   app-data:

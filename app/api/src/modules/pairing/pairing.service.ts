@@ -23,6 +23,10 @@ export class PairingService {
     };
   }
 
+  async getTailscaleLogin(): Promise<{ loginUrl: string | null }> {
+    return { loginUrl: await this.tailscaleService.getLoginUrl() };
+  }
+
   async getQrPng(): Promise<Buffer> {
     const payload = await this.getPayload();
 

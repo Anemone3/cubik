@@ -1,32 +1,24 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 
-import { mkdir } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { drizzle } from 'drizzle-orm/node-sqlite';
-import { migrate } from 'drizzle-orm/node-sqlite/migrator';
 import { InitializerConfigService } from './initializer.config';
+import type { RuntimePaths } from './initializer.paths';
 
 @Injectable()
-export class InitializerService implements OnModuleInit {
+export class InitializerService {
   private readonly logger = new Logger(InitializerService.name);
 
   constructor(private readonly config: InitializerConfigService) {}
 
-  async onModuleInit(): Promise<void> {
+  async initialize(): Promise<RuntimePaths> {
     const dataDir = this.config.get('DATA_DIR', { infer: true });
-    await this.initializeDirectories(dataDir);
-    this.migrateDatabase(dataDir);
-
-    this.logger.log('System initialized');
-  }
-
-  private async initializeDirectories(dataDir: string): Promise<void> {
     const storageRoot = this.config.get('STORAGE_ROOT', {
       infer: true,
     });
 
-    const directories = [
+    const requiredDirectories = Object.freeze([
       dataDir,
       storageRoot,
 
@@ -41,26 +33,37 @@ export class InitializerService implements OnModuleInit {
       join(storageRoot, 'thumbnails'),
       join(storageRoot, 'trash'),
       join(storageRoot, 'temp'),
-    ];
+    ]);
 
     await Promise.all(
-      directories.map((path) => mkdir(path, { recursive: true })),
+      requiredDirectories.map((path) => this.ensureDirectory(path)),
     );
 
-    this.logger.log('Storage directories initialized');
+    this.logger.log('Runtime directories initialized');
+
+    return Object.freeze({
+      dataDir,
+      storageRoot,
+      databasePath: join(dataDir, 'database', 'root.sqlite'),
+      identityPath: join(dataDir, 'identity.json'),
+      requiredDirectories,
+    });
   }
 
-  private migrateDatabase(dataDir: string): void {
-    const client = new DatabaseSync(join(dataDir, 'database', 'root.sqlite'));
+  private async ensureDirectory(path: string): Promise<void> {
     try {
-      client.exec(
-        'PRAGMA foreign_keys = ON; PRAGMA recursive_triggers = ON; PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;',
-      );
-      migrate(drizzle({ client }), {
-        migrationsFolder: join(__dirname, '../../../drizzle'),
+      await mkdir(path, { recursive: true, mode: 0o700 });
+
+      const metadata = await stat(path);
+      if (!metadata.isDirectory()) {
+        throw new Error('Path is not a directory');
+      }
+
+      await access(path, constants.R_OK | constants.W_OK | constants.X_OK);
+    } catch (error) {
+      throw new Error(`Required directory is unavailable: ${path}`, {
+        cause: error,
       });
-    } finally {
-      client.close();
     }
   }
 }

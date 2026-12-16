@@ -1,0 +1,98 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+
+import type { TailscaleState } from '@/features/system'
+import { usePolling } from '@/shared/composables/usePolling'
+import Button from '@/shared/ui/Button.vue'
+import Icon from '@/shared/ui/Icon.vue'
+import { ICON } from '@/shared/ui/icons'
+import Spinner from '@/shared/ui/Spinner.vue'
+
+import { getTailscaleLoginUrl } from '../pairing.api'
+
+/** `null` while the Root has not answered yet. */
+const props = defineProps<{ state: TailscaleState | null }>()
+
+const ADMIN_MACHINES_URL = 'https://login.tailscale.com/admin/machines'
+
+const loginUrl = ref<string | null>(null)
+
+// The sign-in link only exists while Tailscale waits for a login, and it can
+// take a few seconds to appear after the container starts.
+usePolling(async () => {
+  loginUrl.value = props.state === 'needs_login' ? await getTailscaleLoginUrl() : null
+}, 3000)
+
+const COPY: Record<TailscaleState, { title: string; detail: string }> = {
+  connected: {
+    title: 'Tailscale está conectado',
+    detail: 'Este Root ya forma parte de tu red privada.',
+  },
+  needs_login: {
+    title: 'Falta iniciar sesión',
+    detail:
+      'Abre Tailscale, entra con tu cuenta y autoriza este equipo. Esta pantalla se actualiza sola cuando termines.',
+  },
+  needs_approval: {
+    title: 'Falta aprobar este equipo',
+    detail: 'Un administrador de tu red de Tailscale debe aprobarlo desde la lista de equipos.',
+  },
+  starting: {
+    title: 'Tailscale está arrancando',
+    detail: 'Suele tardar unos segundos.',
+  },
+  disconnected: {
+    title: 'Tailscale está detenido',
+    detail: 'Reinicia Cubik para que vuelva a conectarse.',
+  },
+  unavailable: {
+    title: 'No se pudo consultar Tailscale',
+    detail: 'Comprueba que Cubik se haya iniciado completo y vuelve a intentarlo.',
+  },
+}
+
+const copy = computed(() =>
+  props.state ? COPY[props.state] : { title: 'Consultando Tailscale', detail: '' },
+)
+const isWaiting = computed(() => props.state === null || props.state === 'starting')
+</script>
+
+<template>
+  <div class="flex items-start gap-4 rounded-md bg-surface px-4 py-4">
+    <span
+      class="flex size-8 shrink-0 items-center justify-center rounded-full"
+      :class="state === 'connected' ? 'bg-accent text-on-accent' : 'bg-panel text-fg-muted'"
+    >
+      <Spinner v-if="isWaiting" />
+      <Icon v-else :path="state === 'connected' ? ICON.check : ICON.alert" />
+    </span>
+
+    <div class="flex min-w-0 flex-1 flex-col gap-3" aria-live="polite">
+      <div>
+        <p class="text-title-sm text-fg">{{ copy.title }}</p>
+        <p v-if="copy.detail" class="mt-0.5 text-body-md text-fg-muted">{{ copy.detail }}</p>
+      </div>
+
+      <template v-if="state === 'needs_login'">
+        <Button v-if="loginUrl" :href="loginUrl" class="self-start">
+          Iniciar sesión en Tailscale
+          <Icon :path="ICON.arrowUpRight" />
+        </Button>
+        <p v-else class="flex items-center gap-2 text-body-sm text-fg-subtle">
+          <Spinner />
+          Preparando el enlace de inicio de sesión…
+        </p>
+      </template>
+
+      <Button
+        v-else-if="state === 'needs_approval'"
+        variant="outlined"
+        :href="ADMIN_MACHINES_URL"
+        class="self-start"
+      >
+        Abrir la lista de equipos
+        <Icon :path="ICON.arrowUpRight" />
+      </Button>
+    </div>
+  </div>
+</template>

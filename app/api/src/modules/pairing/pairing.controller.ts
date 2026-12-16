@@ -16,6 +16,12 @@ export class PairingController {
         return this.pairingService.getPayload();
     }
 
+    @Get('tailscale/login')
+    @Header('Cache-Control', 'no-store')
+    getTailscaleLogin() {
+        return this.pairingService.getTailscaleLogin();
+    }
+
     @Get('qr.png')
     @Header('Cache-Control', 'no-store')
     async getQr(): Promise<StreamableFile> {

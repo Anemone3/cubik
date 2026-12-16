@@ -58,6 +58,26 @@ export class TailscaleService {
     return url.href;
   }
 
+  /**
+   * The interactive login URL tailscaled is waiting on, or null when there is
+   * none. Meant for the local setup flow only: status responses never carry it.
+   */
+  async getLoginUrl(): Promise<string | null> {
+    const status = await this.getStatus();
+
+    if (status.BackendState === 'Running' || !status.AuthURL) {
+      return null;
+    }
+
+    try {
+      const url = new URL(status.AuthURL);
+
+      return url.protocol === 'https:' ? url.href : null;
+    } catch {
+      return null;
+    }
+  }
+
   private request(path: string): Promise<unknown> {
     const socketPath = this.config.get('TAILSCALE_SOCKET', { infer: true });
 
