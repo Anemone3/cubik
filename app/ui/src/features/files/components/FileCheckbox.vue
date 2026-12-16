@@ -11,6 +11,6 @@ defineProps<{ label: string; indeterminate?: boolean; disabled?: boolean }>()
     :aria-label="label"
     :indeterminate.prop="indeterminate ?? false"
     :disabled="disabled"
-    class="size-4.5 shrink-0 cursor-pointer accent-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700 disabled:cursor-default disabled:opacity-50"
+    class="size-4.5 shrink-0 cursor-pointer accent-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg disabled:cursor-default disabled:opacity-50"
   />
 </template>

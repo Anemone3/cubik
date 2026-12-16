@@ -43,22 +43,43 @@ services:
       start_period: 5s
       retries: 3
 
-  # Docker creates a missing bind-mount folder owned by root, and the Root runs
-  # as the unprivileged `node` user. This one-shot step hands the folder over
-  # before the Root starts, so a first `docker compose up` works on Linux too.
-  storage-init:
-    image: node:24-bookworm-slim
+    # The Root and the UI share this container's network, so these are the
+    # networks the Root can reach.
+    networks:
+      - default
+      - docker-api
+      - spaces
+
+  # The Root creates one container per Cubik Space, which takes control of
+  # Docker. It never gets the Docker socket itself: this proxy stands in between
+  # and only lets through the calls a Space needs, on containers named like a
+  # Space, mounting folders under SPACE_ALLOWED_ROOTS. It is reachable only from
+  # the Root's network.
+  docker-proxy:
+    image: wollomatic/socket-proxy:1
+    restart: unless-stopped
     user: "0:0"
-    network_mode: none
-    restart: "no"
-    command: ["chown", "node:node", "/storage"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+
+    command:
+      - -listenip=0.0.0.0
+      - -allowfrom=tailscale
+      - -allowGET=/(v1\.[0-9]+/)?(version|containers/json|containers/cubik-space-[a-f0-9]{12}/(json|logs))
+      - -allowPOST=/(v1\.[0-9]+/)?containers/(create|cubik-space-[a-f0-9]{12}/start)
+      - -allowDELETE=/(v1\.[0-9]+/)?containers/cubik-space-[a-f0-9]{12}
+      - -allowbindmountfrom=${SPACE_ALLOWED_ROOTS:-/home,/mnt,/media,/run/media,/run/desktop/mnt/host}
 
     volumes:
-      - type: bind
-        source: ${HOST_STORAGE_DIR:-./storage}
-        target: /storage
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+    networks:
+      - docker-api
 
   app:
+    # Named so the Root can start Space containers from its own image.
+    image: ${CUBIK_IMAGE:-cubik-root:local}
     build:
       context: .
       dockerfile: Dockerfile
@@ -69,8 +90,8 @@ services:
     network_mode: "service:tailscale"
 
     depends_on:
-      storage-init:
-        condition: service_completed_successfully
+      docker-proxy:
+        condition: service_started
       tailscale:
         condition: service_started
         restart: true
@@ -86,15 +107,26 @@ services:
       TAILSCALE_TIMEOUT_MS: "${TAILSCALE_TIMEOUT_MS:-5000}"
       LOG_LEVEL: "${LOG_LEVEL:-info}"
       TZ: "${TZ:-UTC}"
+      DOCKER_API_URL: http://docker-proxy:2375
+      SPACE_IMAGE: ${CUBIK_IMAGE:-cubik-root:local}
+      SPACE_NETWORK: ${CUBIK_SPACES_NETWORK:-cubik-spaces}
+      # Linux folders, and where Docker Desktop exposes the disks of Windows.
+      SPACE_ALLOWED_ROOTS: ${SPACE_ALLOWED_ROOTS:-/home,/mnt,/media,/run/media,/run/desktop/mnt/host}
+      SPACE_WINDOWS_DISKS_ROOT: ${SPACE_WINDOWS_DISKS_ROOT:-/run/desktop/mnt/host}
+      # The container always sees Linux; these describe the machine it runs on.
+      # Without CUBIK_HOST_OS the Root tells Windows by its own OS variable.
+      CUBIK_HOST_OS: ${CUBIK_HOST_OS:-}
+      CUBIK_HOST_PLATFORM: ${OS:-}
+      CUBIK_HOST_HOME: ${USERPROFILE:-${HOME:-}}
 
     volumes:
       # Root identity and SQLite stay together in this Docker-managed volume.
       - app-data:/var/lib/cubiculo
       - tailscale-socket:/var/run/tailscale
-
-      - type: bind
-        source: ${HOST_STORAGE_DIR:-./storage}
-        target: /storage
+      # The Root's own working room: cache and files in transit. The files
+      # people keep live in the folders of the Spaces, not here, so nothing of
+      # the machine has to be mounted for the Root to start.
+      - root-storage:/storage
 
   ui:
     build:
@@ -111,7 +143,18 @@ services:
         condition: service_started
         restart: true
 
+networks:
+  # Root to Docker proxy. No route to the outside.
+  docker-api:
+    internal: true
+  # Root to its Spaces. Named, because the Root attaches containers to it that
+  # Compose does not manage.
+  spaces:
+    name: ${CUBIK_SPACES_NETWORK:-cubik-spaces}
+    internal: true
+
 volumes:
   app-data:
+  root-storage:
   tailscale-state:
   tailscale-socket:

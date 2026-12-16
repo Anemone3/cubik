@@ -18,6 +18,11 @@ const SetupService = pick(
   'SetupService',
 );
 
+const RootLinkStore = pick(
+  await import('../../dist/modules/setup/root-link.store.js'),
+  'RootLinkStore',
+);
+
 test('SetupService configura el cubículo una sola vez y lo persiste', async () => {
   const scratch = mkdtempSync(join(tmpdir(), 'cubik-setup-'));
   const identityPath = join(scratch, 'identity.json');
@@ -28,11 +33,16 @@ test('SetupService configura el cubículo una sola vez y lo persiste', async () 
 
   try {
     const identity = await IdentityService.initialize(identityPath);
-    const setup = new SetupService(database, identity);
+    const setup = new SetupService(
+      database,
+      identity,
+      await RootLinkStore.initialize(join(scratch, 'root-link.json')),
+    );
     const { cubicleId, serverId } = identity.getIdentity();
 
     assert.deepEqual(setup.getState(), {
       configuration: 'pending',
+      role: null,
       cubicleName: 'Mi Cubículo',
       ownerName: null,
     });
@@ -44,6 +54,7 @@ test('SetupService configura el cubículo una sola vez y lo persiste', async () 
 
     assert.deepEqual(configured, {
       configuration: 'ready',
+      role: 'root',
       cubicleName: 'Casa',
       ownerName: 'Ana',
     });

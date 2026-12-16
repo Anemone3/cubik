@@ -37,7 +37,9 @@ src/
 └── features/               una carpeta por dominio
     ├── appearance/         paleta, modo claro/oscuro y estilo del sidebar
     ├── system/             estado del Root: API, store y checklist
-    ├── setup/              si el cubículo está configurado (lo decide el Root)
+    ├── setup/              qué es este equipo (Root o miembro) y su vínculo con el Root
+    ├── spaces/             Cubik Spaces: crear, listar, registro en vivo
+    ├── devices/            celulares y computadoras del cubículo y quién está conectado
     ├── pairing/            Tailscale y QR de enlace
     ├── onboarding/         asistente inicial (rutas, vistas, composable)
     ├── home/               pantalla de inicio
@@ -79,5 +81,13 @@ preferencias se guardan en `localStorage` con el prefijo `cubik:`.
 
 El asistente aparece mientras el Root responda `configuration: pending` en
 `/setup/state`; no depende del navegador. Arrancar el Root no es un paso: la
-pantalla espera y solo muestra las comprobaciones si alguna falla. Los pasos son
-bienvenida, tu cubículo, Tailscale y enlace del celular.
+pantalla espera y solo muestra las comprobaciones si alguna falla. En la
+bienvenida se elige el rol y cada uno tiene su recorrido
+(`features/onboarding/onboarding.ts`):
+
+- **Root:** bienvenida, tu cubículo, primer espacio, Tailscale y enlace del
+  celular.
+- **Miembro:** bienvenida, unirse a un Root y primer espacio.
+
+Una sección del sidebar con `rootOnly` no se muestra en un miembro
+(Dispositivos: la lista la lleva el Root).

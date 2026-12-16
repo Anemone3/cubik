@@ -1,21 +1,44 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+
 import Icon from '@/shared/ui/Icon.vue'
 import { ICON } from '@/shared/ui/icons'
 
 import RoleOption from '../components/RoleOption.vue'
+import type { OnboardingRole } from '../onboarding'
+import { useOnboardingStore } from '../onboarding.store'
 
-const REQUIREMENTS = [
+const draft = useOnboardingStore()
+
+const REQUIREMENTS: Record<OnboardingRole, { iconPath: string; title: string; detail: string }[]> =
   {
-    iconPath: ICON.link,
-    title: 'Una cuenta de Tailscale',
-    detail: 'Es gratis. Puedes crearla durante la configuración.',
-  },
-  {
-    iconPath: ICON.smartphone,
-    title: 'Tu celular',
-    detail: 'Con Tailscale y la app de Cubik instaladas, para enlazarlo al final.',
-  },
-]
+    root: [
+      {
+        iconPath: ICON.link,
+        title: 'Una cuenta de Tailscale',
+        detail: 'Es gratis. Puedes crearla durante la configuración.',
+      },
+      {
+        iconPath: ICON.smartphone,
+        title: 'Tu celular',
+        detail: 'Con Tailscale y la app de Cubik instaladas, para enlazarlo al final.',
+      },
+    ],
+    member: [
+      {
+        iconPath: ICON.link,
+        title: 'La cuenta de Tailscale del Root',
+        detail: 'Este equipo debe entrar a la misma red privada que el Root.',
+      },
+      {
+        iconPath: ICON.brand,
+        title: 'La dirección del Root',
+        detail: 'La que usas para abrirlo desde otro equipo, por ejemplo http://cubik-root:8080.',
+      },
+    ],
+  }
+
+const requirements = computed(() => REQUIREMENTS[draft.role])
 </script>
 
 <template>
@@ -34,20 +57,22 @@ const REQUIREMENTS = [
         title="Crear un cubículo aquí"
         description="Este equipo será el Root: guarda los archivos y los entrega a los demás. Conviene que esté siempre encendido."
         :icon-path="ICON.brand"
-        selected
+        :selected="draft.role === 'root'"
+        @select="draft.role = 'root'"
       />
       <RoleOption
         title="Unirme a un cubículo"
-        description="Conecta este equipo a un Root que ya tienes en otro lugar, por ejemplo en un servidor."
+        description="Conecta este equipo a un Root que ya tienes en otro lugar, por ejemplo en un servidor. Aquí aportas carpetas; el cubículo vive allá."
         :icon-path="ICON.link"
-        unavailable
+        :selected="draft.role === 'member'"
+        @select="draft.role = 'member'"
       />
     </div>
 
     <h2 class="mb-3 text-title-sm text-fg">Ten a mano</h2>
     <ul class="flex flex-col gap-2">
       <li
-        v-for="requirement in REQUIREMENTS"
+        v-for="requirement in requirements"
         :key="requirement.title"
         class="flex items-center gap-4 rounded-md bg-surface px-4 py-3"
       >

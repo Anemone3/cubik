@@ -4,13 +4,22 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 
-import { get } from 'node:http';
+import { get, request, type IncomingMessage } from 'node:http';
 
 import {
   tailscaleStatusSchema,
   type TailscaleStatus,
 } from './tailscale.schema';
 import { InitializerConfigService } from '../../../config/initializer/initializer.config';
+import { readTailnet, tailnetStatusSchema, type Tailnet } from './tailnet';
+
+const MAX_RESPONSE_LENGTH = 1_048_576;
+
+/** What another machine of the tailnet answered. `body` is `null` when it was not JSON. */
+export interface TailnetResponse {
+  status: number;
+  body: unknown;
+}
 
 @Injectable()
 export class TailscaleService {
@@ -28,6 +37,83 @@ export class TailscaleService {
 
       throw new ServiceUnavailableException('Tailscale is unavailable');
     }
+  }
+
+  /**
+   * Every machine of the private network and whether it is connected right
+   * now. Tailscale is the one that knows, so nothing here comes from a client.
+   */
+  async getTailnet(): Promise<Tailnet> {
+    try {
+      return readTailnet(
+        tailnetStatusSchema.parse(await this.request('/localapi/v0/status')),
+      );
+    } catch (error) {
+      this.logger.warn(error instanceof Error ? error.message : String(error));
+
+      throw new ServiceUnavailableException('Tailscale is unavailable');
+    }
+  }
+
+  /**
+   * Calls another machine of the tailnet. This process is not on that network
+   * itself: tailscaled is, and it lends an HTTP proxy to reach it. Plain HTTP
+   * only, which Tailscale already encrypts between the two machines.
+   *
+   * Rejects when nothing answers. Any answer resolves, whatever its status.
+   */
+  requestJson(
+    url: URL,
+    init: { method?: 'GET' | 'POST'; body?: unknown } = {},
+  ): Promise<TailnetResponse> {
+    const proxy = new URL(
+      this.config.get('TAILNET_PROXY_URL', { infer: true }),
+    );
+    const timeout = this.config.get('TAILSCALE_TIMEOUT_MS', { infer: true });
+    const payload =
+      init.body === undefined ? undefined : JSON.stringify(init.body);
+
+    return new Promise((resolve, reject) => {
+      const outgoing = request(
+        {
+          host: proxy.hostname,
+          port: proxy.port || 80,
+          method: init.method ?? 'GET',
+          // The whole URL as the path is how a proxy is told where to go.
+          path: url.href,
+          headers: {
+            host: url.host,
+            accept: 'application/json',
+            ...(payload === undefined
+              ? {}
+              : {
+                  'content-type': 'application/json',
+                  'content-length': Buffer.byteLength(payload),
+                }),
+          },
+          signal: AbortSignal.timeout(timeout),
+        },
+        (response) => {
+          const read = async (): Promise<TailnetResponse> => {
+            const text = await readBody(response);
+            let body: unknown = null;
+
+            try {
+              body = JSON.parse(text);
+            } catch {
+              // Not JSON: the status is all there is to say.
+            }
+
+            return { status: response.statusCode ?? 0, body };
+          };
+
+          void read().then(resolve, reject);
+        },
+      );
+
+      outgoing.once('error', reject);
+      outgoing.end(payload);
+    });
   }
 
   async getBaseUrl(): Promise<string> {
@@ -84,7 +170,7 @@ export class TailscaleService {
     const timeout = this.config.get('TAILSCALE_TIMEOUT_MS', { infer: true });
 
     return new Promise((resolve, reject) => {
-      const request = get(
+      const localApi = get(
         {
           socketPath,
           path,
@@ -101,28 +187,32 @@ export class TailscaleService {
               throw new Error(`LocalAPI HTTP ${response.statusCode}`);
             }
 
-            response.setEncoding('utf8');
-
-            let body = '';
-
-            for await (const chunk of response) {
-              body += String(chunk);
-
-              if (body.length > 1_048_576) {
-                response.destroy();
-
-                throw new Error('Response too large');
-              }
-            }
-
-            return JSON.parse(body) as unknown;
+            return JSON.parse(await readBody(response)) as unknown;
           };
 
           void readResponse().then(resolve, reject);
         },
       );
 
-      request.once('error', reject);
+      localApi.once('error', reject);
     });
   }
+}
+
+async function readBody(response: IncomingMessage): Promise<string> {
+  response.setEncoding('utf8');
+
+  let body = '';
+
+  for await (const chunk of response) {
+    body += String(chunk);
+
+    if (body.length > MAX_RESPONSE_LENGTH) {
+      response.destroy();
+
+      throw new Error('Response too large');
+    }
+  }
+
+  return body;
 }

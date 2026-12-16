@@ -1,0 +1,97 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+
+import { TailscaleLink } from '@/features/pairing'
+import { joinProblemOf, RootLinkCard, useSetupStore } from '@/features/setup'
+import { useSystemStore } from '@/features/system'
+import Alert from '@/shared/ui/Alert.vue'
+import Button from '@/shared/ui/Button.vue'
+import Spinner from '@/shared/ui/Spinner.vue'
+import TextField from '@/shared/ui/TextField.vue'
+
+const system = useSystemStore()
+const setup = useSetupStore()
+
+const rootUrl = ref('')
+const deviceName = ref('')
+const isJoining = ref(false)
+const error = ref<string | null>(null)
+
+const isConnected = computed(() => system.tailscale === 'connected')
+const canJoin = computed(
+  () =>
+    isConnected.value &&
+    !isJoining.value &&
+    rootUrl.value.trim() !== '' &&
+    deviceName.value.trim() !== '',
+)
+
+async function join(): Promise<void> {
+  if (!canJoin.value) return
+
+  isJoining.value = true
+  error.value = null
+
+  try {
+    await setup.join({ rootUrl: rootUrl.value.trim(), deviceName: deviceName.value.trim() })
+    // The rail and the home screen now belong to the cubicle that was joined.
+    await system.refresh()
+  } catch (failure) {
+    error.value = joinProblemOf(failure)
+  } finally {
+    isJoining.value = false
+  }
+}
+</script>
+
+<template>
+  <section>
+    <h1 class="mb-2 text-headline-lg">Únete a tu cubículo</h1>
+    <p class="mb-8 text-body-lg text-fg-muted">
+      Este equipo se conecta al Root por tu red privada de Tailscale. Solo necesitas la dirección
+      del Root.
+    </p>
+
+    <!-- Joined: what is left is to see that the link works. -->
+    <RootLinkCard v-if="setup.isMember" />
+
+    <div v-else class="flex flex-col gap-8">
+      <div class="flex flex-col gap-3">
+        <h2 class="text-title-sm text-fg">1. Conecta este equipo a Tailscale</h2>
+        <TailscaleLink :state="system.tailscale" />
+        <p class="text-body-sm text-fg-subtle">Usa la misma cuenta de Tailscale que el Root.</p>
+      </div>
+
+      <form class="flex flex-col gap-6" @submit.prevent="join">
+        <h2 class="text-title-sm text-fg">2. Indica dónde está el Root</h2>
+
+        <fieldset :disabled="!isConnected || isJoining" class="flex flex-col gap-6">
+          <TextField
+            v-model="rootUrl"
+            label="Dirección del Root"
+            placeholder="http://cubik-root:8080"
+            hint="La que usas para abrir el Root desde otro equipo de tu red de Tailscale."
+          />
+          <TextField
+            v-model="deviceName"
+            label="Nombre de este equipo"
+            placeholder="PC de Ana"
+            hint="Así aparecerá en la lista de dispositivos del Root."
+          />
+        </fieldset>
+
+        <Alert v-if="error" :message="error" />
+
+        <Button type="submit" class="self-start" :disabled="!canJoin">
+          <template v-if="isJoining" #icon><Spinner /></template>
+          {{ isJoining ? 'Comprobando…' : 'Unirme al cubículo' }}
+        </Button>
+
+        <p class="text-body-sm text-fg-subtle">
+          Cubik comprueba que esa dirección sea un equipo conectado a tu red de Tailscale y que en
+          él haya un Root. Si no, no se envía nada.
+        </p>
+      </form>
+    </div>
+  </section>
+</template>

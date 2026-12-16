@@ -15,7 +15,7 @@ defineProps<{
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center gap-3 text-sm text-zinc-600">
+  <div class="flex flex-wrap items-center gap-3 text-body-md text-fg-muted">
     <FileCheckbox
       v-model="selected"
       :label="selectionLabel"
@@ -27,7 +27,7 @@ defineProps<{
       <span class="relative inline-flex">
         <select
           v-model="sort"
-          class="min-h-9 appearance-none rounded-lg border border-zinc-200 bg-white py-1.5 pr-8 pl-3 text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+          class="min-h-9 appearance-none rounded-sm border border-line bg-panel py-1.5 pr-8 pl-3 text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg"
         >
           <option
             v-for="option in options"

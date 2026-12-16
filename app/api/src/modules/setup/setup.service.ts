@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import type { Database } from '../../db/database';
 import { users } from '../../db/schema';
 import { IdentityService } from '../identity/identity.service';
+import { RootLinkStore } from './root-link.store';
 import type { ConfigureCubicle, SetupState } from './setup.schema';
 
 @Injectable()
@@ -14,20 +15,39 @@ export class SetupService {
   constructor(
     @InjectDrizzle() private readonly database: Database,
     private readonly identityService: IdentityService,
+    private readonly rootLink: RootLinkStore,
   ) {}
 
   /**
    * Nothing is stored for the state itself: a cubicle is configured when it has
-   * an owner, so the answer cannot drift from the data it describes.
+   * an owner, and a machine is a member when it holds a link to a Root, so the
+   * answer cannot drift from the data it describes.
    */
   getState(): SetupState {
+    const link = this.rootLink.get();
+
+    if (link) {
+      return {
+        configuration: 'ready',
+        role: 'member',
+        cubicleName: link.cubicleName,
+        ownerName: null,
+      };
+    }
+
     const owner = this.findOwner();
 
     return {
       configuration: owner ? 'ready' : 'pending',
+      role: owner ? 'root' : null,
       cubicleName: this.identityService.getIdentity().name,
       ownerName: owner?.displayName ?? null,
     };
+  }
+
+  /** `null` until the cubicle is configured, and always on a member. */
+  getOwnerId(): string | null {
+    return this.rootLink.get() ? null : (this.findOwner()?.id ?? null);
   }
 
   /**
@@ -35,7 +55,7 @@ export class SetupService {
    * authenticate, a second call could only be someone else taking the cubicle.
    */
   async configure(input: ConfigureCubicle): Promise<SetupState> {
-    if (this.findOwner()) {
+    if (this.getState().configuration === 'ready') {
       throw new ConflictException('Cubicle is already configured');
     }
 

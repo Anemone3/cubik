@@ -1,27 +1,119 @@
 # Cubik
 
-## Inicio rápido
+## Instalación con Docker
 
-Solo necesitas [Docker Desktop](https://www.docker.com/products/docker-desktop/)
-instalado y abierto. En la carpeta de Cubik:
+Solo necesitas Docker instalado y en marcha:
+[Docker Desktop](https://www.docker.com/products/docker-desktop/) en Windows, y
+Docker Desktop o [Docker Engine](https://docs.docker.com/engine/install/) en
+Linux. No hace falta saber programar ni crear archivos de configuración.
+
+1. Descarga Cubik. Con Git:
+
+   ```sh
+   git clone https://github.com/Anemone3/cubik.git
+   cd cubik
+   ```
+
+   Sin Git: en la página del repositorio, **Code → Download ZIP**, descomprime
+   y abre una terminal en esa carpeta.
+
+2. Arranca Cubik. La primera vez tarda uno o dos minutos:
+
+   ```sh
+   docker compose up -d
+   ```
+
+3. Abre <http://localhost:8080> y sigue el asistente.
+
+### Qué eliges en el asistente
+
+- **Crear un cubículo aquí.** Este equipo será el Root. Cinco pasos:
+  bienvenida, nombre y propietario del cubículo, tu primer espacio (la carpeta
+  donde se guardan los archivos), vincular Tailscale y enlazar tu celular con un
+  código QR.
+- **Unirme a un cubículo.** Este equipo se conecta a un Root que ya existe en
+  otro lugar. Tres pasos: bienvenida, unirte (vinculas Tailscale y escribes la
+  dirección del Root) y tu primer espacio.
+
+### Unir otra computadora a un Root
+
+1. Instala Cubik en esa computadora con los mismos pasos. Antes de arrancar,
+   crea un archivo `.env` con un nombre propio para ella en Tailscale. Sin él
+   las dos se llamarían `cubik-root`:
+
+   ```sh
+   TAILSCALE_HOSTNAME=cubik-pc-ana
+   ```
+
+2. En el asistente elige «Unirme a un cubículo» e inicia sesión en Tailscale con
+   la misma cuenta que el Root.
+3. Escribe la dirección del Root en tu red de Tailscale, por ejemplo
+   `http://cubik-root:8080`. Cubik comprueba que esa dirección sea un equipo
+   conectado a tu red de Tailscale y que en él haya un Root; si no, no envía
+   nada. La computadora aparece entonces en «Dispositivos» del Root.
+
+### Root en un servidor sin pantalla
+
+En un VPS no hay navegador para iniciar sesión en Tailscale. Hay dos caminos:
+
+- Crea un `.env` con una clave de Tailscale de un solo uso y preautorizada,
+  `TS_AUTHKEY=tskey-auth-...`, y arranca. Después de conectar, quita la clave:
+  la sesión queda guardada.
+- O arranca y abre en tu computadora el enlace que muestra
+  `docker compose logs tailscale`.
+
+El dashboard del servidor solo escucha en su propio `localhost`. Dentro de tu
+red de Tailscale responde en `http://cubik-root:8080`: ábrelo desde un equipo
+que tenga Tailscale instalado y completa ahí el asistente. Este recorrido aún no
+se ha probado en un VPS real.
+
+### Actualizar
 
 ```sh
-docker compose up -d
+git pull
+docker compose up -d --build
 ```
 
-Luego abre <http://localhost:8080>. La primera vez Cubik te guía en cuatro pasos:
-bienvenida, nombre y propietario del cubículo, vincular Tailscale y enlazar tu
-celular con un código QR. Tus archivos quedan en la carpeta `storage`.
+Sin Git, descarga el ZIP de nuevo sobre la misma carpeta y ejecuta el segundo
+comando. Tus datos viven en volúmenes de Docker y en las carpetas de tus
+espacios, así que se conservan.
 
-Para detenerlo: `docker compose down`. No hace falta crear `.env`; cópialo desde
-`.env.example` solo si quieres cambiar puertos o la carpeta de archivos.
+### Detener y desinstalar
+
+Los espacios son contenedores que crea el Root, no Compose, así que se detienen
+aparte. En Linux:
+
+```sh
+docker ps -q --filter label=dev.cubik.space=1 | xargs -r docker stop
+docker compose down
+```
+
+En Windows (PowerShell):
+
+```powershell
+docker ps -q --filter label=dev.cubik.space=1 | ForEach-Object { docker stop $_ }
+docker compose down
+```
+
+El Root vuelve a levantar sus espacios en el siguiente `docker compose up -d`.
+Para borrar Cubik del todo, cambia `docker stop` por `docker rm -f`, añade `-a`
+a `docker ps` y termina con `docker compose down --volumes`. Las carpetas de tus
+espacios y sus archivos se quedan en el disco.
+
+Con `make` hay atajos que hacen lo mismo: `make up`, `make down` y `make clean`.
+
+### Qué se pone en marcha
+
+No hace falta crear `.env`; cópialo desde `.env.example` solo si quieres cambiar
+puertos o el nombre del equipo en Tailscale.
 
 | Servicio | Qué hace | Dirección local |
 | --- | --- | --- |
 | `ui` | Dashboard (Vue + nginx). Reenvía `/api/*` al Root | `http://localhost:8080` |
 | `app` | Root: la API de Cubik | `http://localhost:3000` |
 | `tailscale` | Red privada. Los otros dos comparten su red | — |
-| `storage-init` | Se ejecuta una vez: deja `storage` escribible para el Root | — |
+| `docker-proxy` | Único acceso del Root a Docker, limitado a crear Cubik Spaces | — |
+| `cubik-space-*` | Un contenedor por espacio. Los crea el Root, no Compose | — |
 
 ## Persistencia del Root
 
@@ -32,8 +124,10 @@ ni copiarse dentro de la imagen.
 
 Esto mantiene la identidad independiente de Windows, macOS o Linux en el host:
 Docker administra el filesystem persistente y recrear el contenedor conserva el
-mismo Root. `STORAGE_ROOT` se mantiene separado porque contiene los archivos
-aportados al cubículo.
+mismo Root. `STORAGE_ROOT` (`/storage`) es el espacio de trabajo interno del
+Root, para caché y archivos en tránsito, y vive en otro volumen nombrado,
+`root-storage`. Los archivos que la gente guarda están en las carpetas de los
+espacios, no ahí, así que el Root arranca sin montar nada del equipo.
 
 ## Estado del sistema
 
@@ -59,19 +153,127 @@ confiar directamente en cabeceras proporcionadas por Tailscale.
 
 ## Configuración inicial
 
-`SetupModule` nombra el cubículo y crea a su propietario. Sin autenticación en
-esta fase:
+`SetupModule` decide qué es este equipo: un Root con su cubículo, o un miembro
+del cubículo de otro Root. Sin autenticación en esta fase:
 
 | Endpoint | Responsabilidad |
 | --- | --- |
-| `GET /setup/state` | `configuration` (`pending`/`ready`), nombre del cubículo y del propietario |
-| `POST /setup/cubicle` | Recibe `cubicleName` y `ownerName`. Funciona una sola vez; después responde 409 |
+| `GET /setup/state` | `configuration` (`pending`/`ready`), `role` (`root`, `member` o `null`), nombre del cubículo y del propietario |
+| `POST /setup/cubicle` | Lo convierte en Root. Recibe `cubicleName` y `ownerName`. Funciona una sola vez; después responde 409 |
+| `POST /setup/join` | Lo convierte en miembro. Recibe `rootUrl` y `deviceName`. Funciona una sola vez |
+| `GET /setup/link` | Solo en un miembro: dirección del Root, si Tailscale lo ve conectado y si responde ahora |
 
 El propietario es el primer usuario de `users`. Todavía no tiene credenciales:
 es un nombre, no una identidad verificada. El nombre del cubículo se escribe en
 `identity.json`; sus identificadores no cambian. El dashboard consulta
 `/setup/state` para decidir si muestra el asistente, de modo que la respuesta es
 la misma desde cualquier navegador.
+
+Cómo se une un equipo (`POST /setup/join`). La persona solo da la dirección del
+Root; lo demás se comprueba contra Tailscale:
+
+1. Este equipo debe tener sesión en Tailscale.
+2. La dirección debe ser un equipo de la misma red de Tailscale y estar
+   conectado. Se busca en la lista de equipos que da LocalAPI, por IP, por
+   nombre MagicDNS o por su primera etiqueta (`cubik-root`). A una dirección que
+   no esté en esa lista nunca se le hace una llamada.
+3. Se busca la API de Cubik en esa dirección. Sirven tanto la del dashboard
+   (`:8080`, bajo `/api`) como la del Root (`:3000`).
+4. El Root debe tener su cubículo configurado y no ser otro miembro.
+5. El equipo se registra en `POST /devices` del Root y guarda el vínculo en
+   `root-link.json`, junto a `identity.json`.
+
+Un miembro conserva su propio `identity.json`: su `serverId` sigue siendo suyo.
+Las llamadas al Root salen por el proxy HTTP de `tailscaled`
+(`TAILNET_PROXY_URL`) y solo admiten `http://`; Tailscale ya cifra el tráfico
+entre los dos equipos. Todavía no hay forma de deshacer la unión desde la API:
+se borra `root-link.json` o el volumen de datos.
+
+## Dispositivos
+
+`DevicesModule` es el registro de celulares y computadoras del cubículo. Vive en
+el Root. Sin autenticación en esta fase:
+
+| Endpoint | Responsabilidad |
+| --- | --- |
+| `GET /devices` | Dispositivos con su estado de conexión actual |
+| `POST /devices` | Un dispositivo se añade. Recibe `kind` (`phone` o `pc`), `name` y `tailnetAddress` |
+| `DELETE /devices/:id` | Lo quita de la lista |
+
+- **Quién es cada dispositivo** se guarda en `devices` y `device_endpoints`,
+  con el identificador de nodo de Tailscale. El mismo equipo que vuelve a
+  registrarse actualiza su fila; no crea otra.
+- **Quién está conectado** no se guarda: se pregunta a Tailscale en cada
+  consulta. Sistema operativo, nombre en la red, cuenta y última conexión
+  también vienen de Tailscale, no de lo que diga el cliente. Con Tailscale caído
+  la lista se sigue viendo y `online` es `null`.
+- **`tailnetAddress`** es la dirección del propio dispositivo en la red (su
+  `100.x` o su nombre MagicDNS). Solo sirve para saber cuál de los equipos de la
+  red está pidiendo entrar; si no está en la red, se rechaza.
+
+Límite conocido: `tailscaled` corre en modo userspace y entrega al Root las
+conexiones entrantes como si vinieran de `127.0.0.1`, así que el Root no puede
+comprobar con WhoIs quién llama. Hoy cualquier equipo de la red de Tailscale
+puede registrar a otro equipo de esa misma red. Quitar un dispositivo tampoco le
+corta el acceso: sigue en la red y puede registrarse de nuevo.
+
+## Cubik Space
+
+Un Cubik Space es una carpeta del equipo donde Cubik guarda archivos. Cada
+espacio corre en su propio contenedor, que es el único con acceso a esa carpeta;
+el Root y la UI no montan carpetas del usuario. El usuario lo crea desde el
+dashboard y ve el registro de la creación en vivo.
+
+| Endpoint | Responsabilidad |
+| --- | --- |
+| `GET /spaces/options` | Sistema operativo del equipo, si se pueden crear espacios, carpeta sugerida y raíces permitidas |
+| `GET /spaces` | Espacios con su estado (`starting`, `ready`, `stopped`, `failed`) y uso de disco |
+| `POST /spaces` | Crea el contenedor. Recibe nombre, carpeta, tipos de archivo, límites y `createFolder` para crear la carpeta si falta |
+| `GET /spaces/:id/logs` | Registro del espacio en texto plano, en vivo |
+| `DELETE /spaces/:id` | Quita el contenedor. La carpeta y sus archivos no se tocan |
+
+Cómo funciona:
+
+- **Un contenedor por espacio.** Usa la misma imagen del Root con otro comando
+  (`node dist/space/main.js`), así que no hay una segunda imagen que construir.
+  Arranca como root solo para leer quién es el dueño de la carpeta y cambia a ese
+  usuario: los archivos quedan a nombre de la persona, no de root.
+- **La configuración viaja en el contenedor**, en etiquetas. No hay una copia en
+  SQLite que pueda desalinearse de lo que Docker tiene en marcha. Falta
+  relacionar cada espacio con `storage_locations` cuando existan los archivos.
+- **Estrategia por sistema operativo.** El contenedor siempre ve Linux, así que
+  quien arranca Cubik indica el sistema real en `CUBIK_HOST_OS`. `make up` lo
+  detecta; sin make, el Root reconoce Windows por la variable `OS` del equipo.
+  Se recomienda una carpeta vacía, porque Cubik no importa ni sincroniza su
+  contenido. macOS aún no tiene estrategia y la UI lo indica.
+  - **Linux:** una carpeta con ruta absoluta. Docker monta esa misma ruta.
+  - **Windows:** una carpeta escrita como `C:\Users\Ana\Cubik`. Docker Desktop
+    expone los discos dentro de `SPACE_WINDOWS_DISKS_ROOT` (con WSL 2,
+    `/run/desktop/mnt/host`), así que se monta
+    `/run/desktop/mnt/host/c/Users/Ana/Cubik`. La traducción está probada
+    simulando esa carpeta en Linux; falta probarla en un Windows real.
+- **Carpetas permitidas.** Docker solo monta dentro de `SPACE_ALLOWED_ROOTS`
+  (por defecto `/home`, `/mnt`, `/media`, `/run/media` y los discos de
+  Windows). Nunca un home o un perfil completo, un disco entero ni carpetas
+  ocultas; en Windows tampoco las del sistema (`Windows`, `Program Files`,
+  `ProgramData`) ni `AppData`.
+- **Crear la carpeta.** Si no existe, `POST /spaces` responde `folder_missing`
+  y la UI ofrece crearla; se repite la llamada con `createFolder: true`. Docker
+  la crearía a nombre de root, así que la crea un contenedor de un solo uso
+  (`node dist/space/create-folder.js`) que monta la carpeta existente más
+  cercana, cambia a su dueño y sale.
+- **Límites.** Tipos de archivo, espacio máximo, cantidad de archivos y tamaño
+  por archivo se guardan al crear el espacio. Se aplicarán al subir archivos,
+  que todavía no existe.
+
+Control de Docker: crear contenedores exige acceso a Docker, que equivale a
+administrar el equipo. El Root no recibe el socket; habla con `docker-proxy`,
+que solo deja pasar las llamadas que necesita un espacio, sobre contenedores
+llamados `cubik-space-*`, y rechaza montar carpetas fuera de las permitidas.
+Queda un riesgo conocido: el proxy no impide crear un contenedor privilegiado
+sin montajes, y la API todavía no pide autenticación. Hasta que exista la cuenta
+del propietario, no publiques el puerto del Root fuera de `127.0.0.1` y de tu
+red de Tailscale.
 
 ## Red privada de Tailscale
 

@@ -26,7 +26,7 @@ usePolling(async () => {
 const COPY: Record<TailscaleState, { title: string; detail: string }> = {
   connected: {
     title: 'Tailscale está conectado',
-    detail: 'Este Root ya forma parte de tu red privada.',
+    detail: 'Este equipo ya forma parte de tu red privada.',
   },
   needs_login: {
     title: 'Falta iniciar sesión',

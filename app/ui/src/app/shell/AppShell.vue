@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { useAppearance } from '@/features/appearance'
+import { useSetupStore } from '@/features/setup'
 import { useSystemStore } from '@/features/system'
 
 import NavigationRail from './components/NavigationRail.vue'
@@ -25,16 +26,25 @@ const {
 const { activeNavigation, activePosition, activeLabel } = useAppearance()
 
 const system = useSystemStore()
+const setup = useSetupStore()
 const router = useRouter()
 
-const brand = computed<RailBrand>(() => ({ name: system.cubicleName, routeName: 'home' }))
+const visibleSections = computed(() =>
+  sections.filter((section) => !(section.rootOnly && setup.isMember)),
+)
+
+// A member shows the cubicle it joined, not the name its own install was born with.
+const brand = computed<RailBrand>(() => ({
+  name: setup.state.data?.cubicleName ?? system.cubicleName,
+  routeName: 'home',
+}))
 </script>
 
 <template>
   <div class="flex h-screen gap-3 bg-canvas p-3 text-fg">
     <NavigationRail
       :brand="brand"
-      :sections="sections"
+      :sections="visibleSections"
       :active-section-id="activeSection?.id ?? null"
       :navigation="activeNavigation"
       :position="activePosition"

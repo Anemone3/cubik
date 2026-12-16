@@ -14,17 +14,14 @@ defineProps<{
 
 <template>
   <article
-    class="min-w-0 overflow-hidden rounded-xl border bg-white text-zinc-950 shadow-xs"
-    :class="selected ? 'border-emerald-600 ring-1 ring-emerald-600' : 'border-zinc-200'"
+    class="min-w-0 overflow-hidden rounded-lg border bg-panel text-fg"
+    :class="selected ? 'border-fg ring-1 ring-fg' : 'border-line'"
   >
     <div
-      class="relative m-2 grid aspect-[3/2] place-items-center overflow-hidden rounded-lg bg-zinc-100"
+      class="relative m-2 grid aspect-[3/2] place-items-center overflow-hidden rounded-sm bg-surface"
     >
       <slot name="preview">
-        <FileIcon
-          name="folder"
-          class="size-24 bg-linear-to-b from-zinc-500 via-zinc-700 to-zinc-950"
-        />
+        <FileIcon name="folder" class="size-24 text-fg-subtle" />
       </slot>
       <FileCheckbox
         v-if="selectionLabel"
@@ -34,11 +31,11 @@ defineProps<{
       />
     </div>
     <div class="space-y-2 px-3.5 pt-1 pb-3">
-      <h2 class="truncate text-base font-semibold">
+      <h2 class="truncate text-title-md">
         <a
           v-if="href"
           :href="href"
-          class="rounded-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-700"
+          class="rounded-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg"
         >
           {{ name }}
         </a>
@@ -46,7 +43,7 @@ defineProps<{
       </h2>
       <div
         v-if="size || $slots.access"
-        class="flex min-h-6 flex-wrap items-center gap-2 text-sm text-zinc-600"
+        class="flex min-h-6 flex-wrap items-center gap-2 text-body-md text-fg-muted"
       >
         <span v-if="size">{{ size }}</span>
         <div v-if="$slots.access" class="ml-auto flex min-w-0 items-center">
@@ -54,7 +51,7 @@ defineProps<{
         </div>
       </div>
     </div>
-    <footer v-if="$slots.actions" class="border-t border-zinc-200 px-3.5 py-2">
+    <footer v-if="$slots.actions" class="border-t border-line-subtle px-3.5 py-2">
       <slot name="actions" />
     </footer>
   </article>

@@ -1,8 +1,10 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
+import { devicesRoutes } from '@/features/devices/devices.routes'
 import { homeRoutes } from '@/features/home/home.routes'
 import { onboardingRoutes } from '@/features/onboarding/onboarding.routes'
 import { useSetupStore } from '@/features/setup'
+import { spacesRoutes } from '@/features/spaces/spaces.routes'
 
 import AppShell from './shell/AppShell.vue'
 
@@ -14,7 +16,7 @@ const router = createRouter({
     {
       path: '/',
       component: AppShell,
-      children: [...homeRoutes],
+      children: [...homeRoutes, ...spacesRoutes, ...devicesRoutes],
     },
     { path: '/:pathMatch(.*)*', redirect: { name: 'home' } },
   ],

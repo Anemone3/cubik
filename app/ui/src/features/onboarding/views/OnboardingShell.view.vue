@@ -21,6 +21,7 @@ const {
   step,
   stepNumber,
   totalSteps,
+  isOffPath,
   canGoBack,
   canContinue,
   isSkipping,
@@ -41,11 +42,14 @@ const bootProblem = computed(() =>
   system.snapshot.status === 'error' ? system.snapshot.message : null,
 )
 
-// A configured cubicle has no use for the welcome: that is where one is created.
+// A configured machine has no use for the welcome: that is where its role is
+// chosen. The same goes for a step of the other role's path.
 watch(
-  () => setup.isConfigured && step.value === 'welcome',
-  (isBehind) => {
-    if (isBehind) void router.replace({ name: 'home' })
+  () => (setup.isConfigured && step.value === 'welcome') || isOffPath.value,
+  (isMisplaced) => {
+    if (isMisplaced) {
+      void router.replace({ name: setup.isConfigured ? 'home' : 'onboarding-welcome' })
+    }
   },
   { immediate: true },
 )

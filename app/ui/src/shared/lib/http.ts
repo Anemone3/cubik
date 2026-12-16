@@ -57,3 +57,7 @@ export function postJson<T>(path: string, body: unknown): Promise<T> {
     body: JSON.stringify(body),
   })
 }
+
+export async function deleteResource(path: string): Promise<void> {
+  await request<null>(path, { method: 'DELETE', headers: { Accept: 'application/json' } })
+}

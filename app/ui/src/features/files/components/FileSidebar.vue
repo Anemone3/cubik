@@ -5,12 +5,10 @@ defineProps<{ brand: string; label: string }>()
 </script>
 
 <template>
-  <aside class="w-full space-y-8 rounded-2xl bg-zinc-50 p-4 text-zinc-900 sm:w-64">
-    <header class="flex items-center gap-3 px-2 text-xl font-semibold tracking-tight">
+  <aside class="w-full space-y-8 rounded-lg bg-surface p-4 text-fg sm:w-64">
+    <header class="flex items-center gap-3 px-2 text-title-lg">
       <slot name="logo">
-        <span
-          class="grid size-10 shrink-0 place-items-center rounded-xl bg-linear-to-b from-emerald-500 to-emerald-800 text-white"
-        >
+        <span class="grid size-10 shrink-0 place-items-center rounded-lg bg-accent text-on-accent">
           <FileIcon name="folder" />
         </span>
       </slot>

@@ -1,0 +1,283 @@
+import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
+
+import { z } from 'zod';
+
+import { IdentityService } from '../identity/identity.service';
+import {
+  findNode,
+  type Tailnet,
+  type TailnetNode,
+} from '../network/tailscale/tailnet';
+import { TailscaleService } from '../network/tailscale/tailscale.service';
+import { RootLinkStore } from './root-link.store';
+import type {
+  JoinProblem,
+  JoinRoot,
+  RootLinkStatus,
+  SetupState,
+} from './setup.schema';
+import { SetupService } from './setup.service';
+
+// Where a Root listens when the address does not say: the dashboard, which
+// forwards /api to the Root, and the Root's API itself.
+const DASHBOARD_PORT = 8080;
+const API_PORT = 3000;
+
+const GATEWAY_ERRORS: ReadonlySet<number> = new Set([
+  HttpStatus.BAD_GATEWAY,
+  HttpStatus.SERVICE_UNAVAILABLE,
+  HttpStatus.GATEWAY_TIMEOUT,
+]);
+
+// Only what joining needs from another Cubik's answers.
+const remoteInfoSchema = z.object({
+  cubicle: z.object({ id: z.uuid(), name: z.string().min(1) }),
+  root: z.object({ id: z.uuid() }),
+});
+const remoteStateSchema = z.object({
+  configuration: z.enum(['pending', 'ready']),
+  role: z.enum(['root', 'member']).nullable(),
+});
+const remoteDeviceSchema = z.object({ id: z.uuid() });
+
+type RemoteInfo = z.infer<typeof remoteInfoSchema>;
+
+const STATUS_BY_PROBLEM: Partial<Record<JoinProblem, HttpStatus>> = {
+  already_configured: HttpStatus.CONFLICT,
+  tailscale_not_connected: HttpStatus.CONFLICT,
+  root_not_configured: HttpStatus.CONFLICT,
+  root_offline: HttpStatus.BAD_GATEWAY,
+  root_unreachable: HttpStatus.BAD_GATEWAY,
+  not_a_cubik_root: HttpStatus.BAD_GATEWAY,
+  registration_refused: HttpStatus.BAD_GATEWAY,
+  not_a_member: HttpStatus.NOT_FOUND,
+};
+
+/** The UI words the failure from `code`; `message` is for whoever debugs it. */
+export class JoinException extends HttpException {
+  constructor(
+    readonly code: JoinProblem,
+    message: string = code,
+  ) {
+    super({ code, message }, STATUS_BY_PROBLEM[code] ?? HttpStatus.BAD_REQUEST);
+  }
+}
+
+/**
+ * Makes this machine a member of the cubicle of a Root that lives somewhere
+ * else. The person only gives the Root's address: everything else is checked
+ * against Tailscale, which is the one that knows who is on the private network.
+ */
+@Injectable()
+export class JoinService {
+  private readonly logger = new Logger(JoinService.name);
+
+  constructor(
+    private readonly setupService: SetupService,
+    private readonly identityService: IdentityService,
+    private readonly tailscaleService: TailscaleService,
+    private readonly rootLink: RootLinkStore,
+  ) {}
+
+  async join(input: JoinRoot): Promise<SetupState> {
+    if (this.setupService.getState().configuration === 'ready') {
+      throw new JoinException('already_configured');
+    }
+
+    const typed = parseRootUrl(input.rootUrl);
+    const tailnet = await this.readTailnet();
+    const self = tailnet.self;
+
+    if (!tailnet.connected || !self) {
+      throw new JoinException('tailscale_not_connected');
+    }
+    if (findNode([self], typed.hostname)) {
+      throw new JoinException('root_is_this_machine');
+    }
+
+    // The address must be a machine of this same private network. Anything
+    // else is never called, wherever it points.
+    const root = findNode(tailnet.peers, typed.hostname);
+
+    if (!root) throw new JoinException('root_not_in_tailnet');
+    if (!root.online) throw new JoinException('root_offline');
+
+    const { apiUrl, info } = await this.findApi(root, typed.port);
+
+    if (info.root.id === this.identityService.getIdentity().serverId) {
+      throw new JoinException('root_is_this_machine');
+    }
+
+    await this.requireConfiguredRoot(apiUrl);
+
+    const deviceId = await this.register(apiUrl, input.deviceName, self);
+
+    await this.rootLink.save({
+      version: 1,
+      apiUrl,
+      cubicleId: info.cubicle.id,
+      cubicleName: info.cubicle.name,
+      rootId: info.root.id,
+      deviceId,
+      deviceName: input.deviceName,
+      joinedAt: Date.now(),
+    });
+    this.logger.log(`Joined the cubicle at ${apiUrl}`);
+
+    return this.setupService.getState();
+  }
+
+  /** Asks Tailscale and the Root again each time: this is a live answer. */
+  async getLink(): Promise<RootLinkStatus> {
+    const link = this.rootLink.get();
+
+    if (!link) throw new JoinException('not_a_member');
+
+    const [tailnet, reachable] = await Promise.all([
+      this.tailscaleService.getTailnet().catch(() => null),
+      this.tailscaleService
+        .requestJson(new URL(`${link.apiUrl}/system/health`))
+        .then(
+          (response) => response.status === HttpStatus.OK,
+          () => false,
+        ),
+    ]);
+
+    return {
+      cubicleName: link.cubicleName,
+      rootUrl: link.apiUrl,
+      deviceName: link.deviceName,
+      joinedAt: link.joinedAt,
+      tailscaleConnected: tailnet?.connected ?? false,
+      rootOnline: tailnet?.connected
+        ? (findNode(tailnet.peers, new URL(link.apiUrl).hostname)?.online ??
+          false)
+        : null,
+      reachable,
+    };
+  }
+
+  private async readTailnet(): Promise<Tailnet> {
+    try {
+      return await this.tailscaleService.getTailnet();
+    } catch {
+      throw new JoinException('tailscale_not_connected');
+    }
+  }
+
+  /**
+   * Finds where the Root's API answers. People copy the address they open the
+   * dashboard with as often as the API's own, so both are tried.
+   */
+  private async findApi(
+    root: TailnetNode,
+    port: string,
+  ): Promise<{ apiUrl: string; info: RemoteInfo }> {
+    const host = hostOf(root);
+    const candidates = port
+      ? [`http://${host}:${port}`, `http://${host}:${port}/api`]
+      : [`http://${host}:${DASHBOARD_PORT}/api`, `http://${host}:${API_PORT}`];
+    let answered = false;
+
+    for (const apiUrl of candidates) {
+      try {
+        const response = await this.tailscaleService.requestJson(
+          new URL(`${apiUrl}/system/info`),
+        );
+
+        // A gateway error is the proxy, or the dashboard's nginx, saying that
+        // nothing answered behind it.
+        if (GATEWAY_ERRORS.has(response.status)) continue;
+
+        const info = remoteInfoSchema.safeParse(response.body);
+
+        answered = true;
+
+        if (response.status === HttpStatus.OK && info.success) {
+          return { apiUrl, info: info.data };
+        }
+      } catch {
+        // Nothing listens there: the next address may.
+      }
+    }
+
+    throw new JoinException(answered ? 'not_a_cubik_root' : 'root_unreachable');
+  }
+
+  /** A cubicle without an owner cannot take devices, and a member is not a Root. */
+  private async requireConfiguredRoot(apiUrl: string): Promise<void> {
+    const response = await this.call(new URL(`${apiUrl}/setup/state`));
+    const state = remoteStateSchema.safeParse(response.body);
+
+    if (response.status !== HttpStatus.OK || !state.success) {
+      throw new JoinException('not_a_cubik_root');
+    }
+    if (state.data.role === 'member') {
+      throw new JoinException('not_a_cubik_root', 'That machine is a member');
+    }
+    if (state.data.configuration !== 'ready') {
+      throw new JoinException('root_not_configured');
+    }
+  }
+
+  /** The Root lists this machine among its devices and says what it calls it. */
+  private async register(
+    apiUrl: string,
+    name: string,
+    self: TailnetNode,
+  ): Promise<string> {
+    const response = await this.call(new URL(`${apiUrl}/devices`), {
+      method: 'POST',
+      body: { kind: 'pc', name, tailnetAddress: hostOf(self) },
+    });
+    const device = remoteDeviceSchema.safeParse(response.body);
+
+    if (response.status !== HttpStatus.CREATED || !device.success) {
+      throw new JoinException(
+        'registration_refused',
+        `The Root answered ${response.status}: ${JSON.stringify(response.body)}`,
+      );
+    }
+
+    return device.data.id;
+  }
+
+  private async call(
+    url: URL,
+    init?: { method: 'POST'; body: unknown },
+  ): ReturnType<TailscaleService['requestJson']> {
+    try {
+      return await this.tailscaleService.requestJson(url, init);
+    } catch {
+      throw new JoinException('root_unreachable');
+    }
+  }
+}
+
+function parseRootUrl(input: string): URL {
+  // An address typed without a scheme is still an address.
+  const typed = /^[a-z][a-z0-9+.-]*:\/\//i.test(input)
+    ? input
+    : `http://${input}`;
+  let url: URL;
+
+  try {
+    url = new URL(typed);
+  } catch {
+    throw new JoinException('url_invalid');
+  }
+
+  if (url.protocol !== 'http:') throw new JoinException('url_not_http');
+  if (url.username || url.password) throw new JoinException('url_invalid');
+
+  return url;
+}
+
+/** The name Tailscale gave the machine, or its address when it has no name. */
+function hostOf(node: TailnetNode): string {
+  if (node.dnsName) return node.dnsName;
+
+  const address = node.addresses[0] ?? '';
+
+  return address.includes(':') ? `[${address}]` : address;
+}

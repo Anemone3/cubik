@@ -27,6 +27,18 @@ export const onboardingRoutes: RouteRecordRaw[] = [
         meta: { onboardingStep: 'cubicle' },
       },
       {
+        path: 'join',
+        name: 'onboarding-join',
+        component: () => import('./views/JoinStep.view.vue'),
+        meta: { onboardingStep: 'join' },
+      },
+      {
+        path: 'space',
+        name: 'onboarding-space',
+        component: () => import('./views/SpaceStep.view.vue'),
+        meta: { onboardingStep: 'space' },
+      },
+      {
         path: 'tailscale',
         name: 'onboarding-tailscale',
         component: () => import('./views/TailscaleStep.view.vue'),

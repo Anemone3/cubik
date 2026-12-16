@@ -1,39 +1,55 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed } from 'vue'
+import { useRouter } from 'vue-router'
 
-import { PairingQr, TailscaleLink } from '@/features/pairing'
+import { TailscaleLink } from '@/features/pairing'
+import { RootLinkCard, useSetupStore } from '@/features/setup'
 import { ReadinessChecklist, useSystemStore } from '@/features/system'
 import { usePolling } from '@/shared/composables/usePolling'
 import AsyncSection from '@/shared/ui/AsyncSection.vue'
 import Button from '@/shared/ui/Button.vue'
 import Icon from '@/shared/ui/Icon.vue'
 import { ICON } from '@/shared/ui/icons'
-import Modal from '@/shared/ui/Modal.vue'
 import PageHeader from '@/shared/ui/PageHeader.vue'
 
 const system = useSystemStore()
-
-const isPairingOpen = ref(false)
+const setup = useSetupStore()
+const router = useRouter()
 
 usePolling(system.refresh, 5000)
+
+// A member shows the cubicle it joined, which lives on the Root.
+const title = computed(() => setup.state.data?.cubicleName ?? system.cubicleName)
 </script>
 
 <template>
   <div class="mx-auto flex max-w-3xl flex-col gap-8">
-    <PageHeader :title="system.cubicleName" subtitle="Estado de tu Root y de su red privada.">
-      <template #actions>
-        <Button @click="isPairingOpen = true">
-          <template #icon><Icon :path="ICON.smartphone" /></template>
-          Enlazar dispositivo
+    <PageHeader
+      :title="title"
+      :subtitle="
+        setup.isMember
+          ? 'Este equipo forma parte de este cubículo. El Root está en otro equipo.'
+          : 'Estado de tu Root y de su red privada.'
+      "
+    >
+      <template v-if="!setup.isMember" #actions>
+        <Button @click="router.push({ name: 'devices' })">
+          <template #icon><Icon :path="ICON.monitor" /></template>
+          Dispositivos
         </Button>
       </template>
     </PageHeader>
+
+    <section v-if="setup.isMember" class="flex flex-col gap-3">
+      <h2 class="text-title-md text-fg">Vínculo con el Root</h2>
+      <RootLinkCard />
+    </section>
 
     <AsyncSection :resource="system.snapshot" :retry="system.refresh">
       <template #default="{ data }">
         <div class="flex flex-col gap-8">
           <section class="flex flex-col gap-3">
-            <h2 class="text-title-md text-fg">Root</h2>
+            <h2 class="text-title-md text-fg">{{ setup.isMember ? 'Este equipo' : 'Root' }}</h2>
             <ReadinessChecklist :readiness="data.readiness" />
           </section>
 
@@ -44,12 +60,5 @@ usePolling(system.refresh, 5000)
         </div>
       </template>
     </AsyncSection>
-
-    <Modal :open="isPairingOpen" title="Enlazar dispositivo" @close="isPairingOpen = false">
-      <p class="mb-5 text-body-md text-fg-muted">
-        Escanea este código desde la app de Cubik en tu celular.
-      </p>
-      <PairingQr />
-    </Modal>
   </div>
 </template>

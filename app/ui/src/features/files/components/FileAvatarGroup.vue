@@ -14,12 +14,12 @@ defineProps<{
         :src="avatar.src"
         :alt="avatar.name"
         :title="avatar.name"
-        class="size-7 rounded-full border-2 border-white bg-zinc-200 object-cover"
+        class="size-7 rounded-full border-2 border-panel bg-canvas object-cover"
       />
     </li>
     <li
       v-if="overflow && overflow > 0"
-      class="grid min-h-7 min-w-7 place-items-center rounded-full border-2 border-white bg-zinc-100 px-1 text-xs tabular-nums text-zinc-700"
+      class="grid min-h-7 min-w-7 place-items-center rounded-full border-2 border-panel bg-surface px-1 text-body-sm tabular-nums text-fg-muted"
     >
       <span v-if="overflowLabel" class="sr-only">{{ overflowLabel }}</span>
       <span :aria-hidden="overflowLabel ? true : undefined">+{{ overflow }}</span>

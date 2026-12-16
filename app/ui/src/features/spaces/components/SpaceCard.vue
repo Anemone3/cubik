@@ -1,0 +1,152 @@
+<script setup lang="ts">
+import { computed, onUnmounted, ref } from 'vue'
+
+import { formatBytes } from '@/shared/lib/format'
+import Alert from '@/shared/ui/Alert.vue'
+import Button from '@/shared/ui/Button.vue'
+import Icon from '@/shared/ui/Icon.vue'
+import { ICON } from '@/shared/ui/icons'
+import Modal from '@/shared/ui/Modal.vue'
+
+import { followSpaceLogs, type Space } from '../spaces.api'
+import { FILE_KIND_LABELS, SPACE_STATE_LABELS, spaceProblemOf } from '../spaces.messages'
+import { useSpacesStore } from '../spaces.store'
+import SpaceConsole from './SpaceConsole.vue'
+
+const props = defineProps<{ space: Space }>()
+
+const store = useSpacesStore()
+
+const lines = ref<string[]>([])
+const isLogOpen = ref(false)
+const isFollowing = ref(false)
+const isConfirmingRemoval = ref(false)
+const error = ref<string | null>(null)
+
+let logs: AbortController | undefined
+
+const kinds = computed(() =>
+  props.space.allowedKinds.length === 0
+    ? 'Cualquier tipo de archivo'
+    : props.space.allowedKinds.map((kind) => FILE_KIND_LABELS[kind]).join(', '),
+)
+
+/** Only the limits that were set: an absent limit is not worth a line. */
+const limits = computed(() =>
+  [
+    props.space.maxBytes !== null && `Hasta ${formatBytes(props.space.maxBytes)}`,
+    props.space.maxFiles !== null && `Hasta ${props.space.maxFiles.toLocaleString('es')} archivos`,
+    props.space.maxFileBytes !== null && `${formatBytes(props.space.maxFileBytes)} por archivo`,
+  ].filter((limit) => limit !== false),
+)
+
+function closeLog(): void {
+  logs?.abort()
+  isLogOpen.value = false
+}
+
+async function toggleLog(): Promise<void> {
+  if (isLogOpen.value) return closeLog()
+
+  logs = new AbortController()
+  lines.value = []
+  isLogOpen.value = true
+  isFollowing.value = true
+
+  // Ends when the Space stops or the log is closed. Neither is an error here.
+  await followSpaceLogs(props.space.id, (line) => lines.value.push(line), logs.signal).catch(
+    () => undefined,
+  )
+
+  isFollowing.value = false
+}
+
+async function remove(): Promise<void> {
+  isConfirmingRemoval.value = false
+  error.value = null
+  closeLog()
+
+  try {
+    await store.remove(props.space.id)
+  } catch (failure) {
+    error.value = spaceProblemOf(failure)
+  }
+}
+
+onUnmounted(() => logs?.abort())
+</script>
+
+<template>
+  <article class="flex flex-col gap-4 rounded-lg bg-surface p-5">
+    <header class="flex flex-wrap items-start justify-between gap-3">
+      <div class="flex min-w-0 items-center gap-4">
+        <span
+          class="flex size-10 shrink-0 items-center justify-center rounded-full"
+          :class="space.state === 'ready' ? 'bg-accent text-on-accent' : 'bg-panel text-fg-muted'"
+        >
+          <Icon :path="ICON.hardDrive" />
+        </span>
+        <div class="min-w-0">
+          <h3 class="truncate text-title-md text-fg">{{ space.name }}</h3>
+          <p class="text-body-sm break-all text-fg-muted">{{ space.path }}</p>
+        </div>
+      </div>
+
+      <!-- Text plus colour, so the state never depends on colour alone. -->
+      <span
+        class="rounded-full border px-3 py-1 text-label-md"
+        :class="
+          space.state === 'failed'
+            ? 'border-error-line bg-error-container text-error'
+            : 'border-line text-fg-muted'
+        "
+      >
+        {{ SPACE_STATE_LABELS[space.state] }}
+      </span>
+    </header>
+
+    <dl class="grid gap-x-6 gap-y-2 text-body-sm sm:grid-cols-2">
+      <div>
+        <dt class="text-fg-subtle">Acepta</dt>
+        <dd class="text-fg">{{ kinds }}</dd>
+      </div>
+      <div>
+        <dt class="text-fg-subtle">Límites</dt>
+        <dd class="text-fg">{{ limits.length > 0 ? limits.join(' · ') : 'Sin límites' }}</dd>
+      </div>
+      <div v-if="space.usage">
+        <dt class="text-fg-subtle">Disco</dt>
+        <dd class="text-fg">
+          {{ formatBytes(space.usage.availableBytes) }} libres de
+          {{ formatBytes(space.usage.totalBytes) }}
+        </dd>
+      </div>
+    </dl>
+
+    <Alert v-if="error" :message="error" />
+
+    <SpaceConsole v-if="isLogOpen" :lines="lines" :busy="isFollowing && lines.length === 0" />
+
+    <footer class="flex flex-wrap gap-2">
+      <Button variant="outlined" @click="toggleLog">
+        {{ isLogOpen ? 'Ocultar registro' : 'Ver registro' }}
+      </Button>
+      <Button variant="text" @click="isConfirmingRemoval = true">Quitar espacio</Button>
+    </footer>
+
+    <Modal
+      :open="isConfirmingRemoval"
+      :title="`Quitar «${space.name}»`"
+      @close="isConfirmingRemoval = false"
+    >
+      <p class="text-body-md text-fg-muted">
+        Cubik dejará de usar este espacio. La carpeta y los archivos que tenga se quedan en tu
+        disco, sin cambios.
+      </p>
+      <template #actions>
+        <Button variant="text" @click="isConfirmingRemoval = false">Cancelar</Button>
+        <Button @click="remove">Quitar espacio</Button>
+      </template>
+    </Modal>
+  </article>
+</template>

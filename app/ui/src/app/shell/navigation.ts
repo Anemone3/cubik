@@ -25,6 +25,8 @@ export interface NavigationSection {
   routeName?: string
   /** Empty means the section has no submenu panel. */
   items: NavigationItem[]
+  /** Hidden on a machine that joined someone else's cubicle. */
+  rootOnly?: boolean
 }
 
 /** The mark at the top of the rail. It names the cubicle and opens its overview. */
@@ -34,9 +36,19 @@ export interface RailBrand {
 }
 
 /**
- * Single source of truth for the left navigation. One section for now: adding
- * a module is one entry here plus its routes, and the rail wires itself.
+ * Single source of truth for the left navigation. Adding a module is one entry
+ * here plus its routes, and the rail wires itself.
  */
 export const NAVIGATION_SECTIONS: NavigationSection[] = [
   { id: 'home', label: 'Inicio', iconPath: ICON.home, routeName: 'home', items: [] },
+  { id: 'spaces', label: 'Espacios', iconPath: ICON.hardDrive, routeName: 'spaces', items: [] },
+  {
+    id: 'devices',
+    label: 'Dispositivos',
+    iconPath: ICON.monitor,
+    routeName: 'devices',
+    items: [],
+    // The Root is the one that keeps the list. A member is one of its entries.
+    rootOnly: true,
+  },
 ]
