@@ -32,8 +32,15 @@ Linux. No hace falta saber programar ni crear archivos de configuración.
   donde se guardan los archivos), vincular Tailscale y enlazar tu celular con un
   código QR.
 - **Unirme a un cubículo.** Este equipo se conecta a un Root que ya existe en
-  otro lugar. Tres pasos: bienvenida, unirte (vinculas Tailscale y escribes la
-  dirección del Root) y tu primer espacio.
+  otro lugar. Tres pasos: bienvenida, unirte (vinculas Tailscale y escribes el
+  nombre del Root en esa red) y tu primer espacio.
+
+Un Root necesita además **HTTPS activado en tu red de Tailscale**, porque los
+demás equipos entran a él por `https://`. Se activa una sola vez en la
+[consola de Tailscale](https://login.tailscale.com/admin/dns): en DNS, con
+MagicDNS encendido, pulsa «Enable HTTPS» en «HTTPS Certificates». Si falta, el
+paso de Tailscale del asistente lo avisa y espera. El nombre del equipo queda
+entonces en los registros públicos de certificados; su contenido no.
 
 ### Unir otra computadora a un Root
 
@@ -47,10 +54,11 @@ Linux. No hace falta saber programar ni crear archivos de configuración.
 
 2. En el asistente elige «Unirme a un cubículo» e inicia sesión en Tailscale con
    la misma cuenta que el Root.
-3. Escribe la dirección del Root en tu red de Tailscale, por ejemplo
-   `http://cubik-root:8080`. Cubik comprueba que esa dirección sea un equipo
-   conectado a tu red de Tailscale y que en él haya un Root; si no, no envía
-   nada. La computadora aparece entonces en «Dispositivos» del Root.
+3. Escribe el nombre del Root en tu red de Tailscale, por ejemplo `cubik-root`.
+   También sirve su dirección completa (`https://cubik-root.tu-red.ts.net`).
+   Cubik comprueba que ese nombre sea un equipo conectado a tu red de Tailscale
+   y que en él haya un Root; si no, no envía nada. La computadora aparece
+   entonces en «Dispositivos» del Root.
 
 ### Root en un servidor sin pantalla
 
@@ -63,9 +71,12 @@ En un VPS no hay navegador para iniciar sesión en Tailscale. Hay dos caminos:
   `docker compose logs tailscale`.
 
 El dashboard del servidor solo escucha en su propio `localhost`. Dentro de tu
-red de Tailscale responde en `http://cubik-root:8080`: ábrelo desde un equipo
-que tenga Tailscale instalado y completa ahí el asistente. Este recorrido aún no
-se ha probado en un VPS real.
+red de Tailscale responde en `https://cubik-root.tu-red.ts.net`, la dirección
+que muestra `docker compose logs tailscale` una vez conectado: ábrela desde un
+equipo que tenga Tailscale instalado y completa ahí el asistente. Requiere HTTPS
+activado en tu red de Tailscale. La primera visita puede tardar medio minuto,
+mientras se emite el certificado. Este recorrido aún no se ha probado en un VPS
+real.
 
 ### Actualizar
 
@@ -107,13 +118,17 @@ Con `make` hay atajos que hacen lo mismo: `make up`, `make down` y `make clean`.
 No hace falta crear `.env`; cópialo desde `.env.example` solo si quieres cambiar
 puertos o el nombre del equipo en Tailscale.
 
-| Servicio | Qué hace | Dirección local |
+| Servicio | Qué hace | Dirección |
 | --- | --- | --- |
-| `ui` | Dashboard (Vue + nginx). Reenvía `/api/*` al Root | `http://localhost:8080` |
-| `app` | Root: la API de Cubik | `http://localhost:3000` |
-| `tailscale` | Red privada. Los otros dos comparten su red | — |
+| `ui` | Dashboard (Vue + nginx). Reenvía `/api/*` al Root | `http://localhost:8080` en este equipo |
+| `app` | Root: la API de Cubik | `http://localhost:3000` en este equipo |
+| `tailscale` | Red privada. Publica el dashboard con Tailscale Serve | `https://<equipo>.<tu-red>.ts.net` desde tu red de Tailscale |
 | `docker-proxy` | Único acceso del Root a Docker, limitado a crear Cubik Spaces | — |
 | `cubik-space-*` | Un contenedor por espacio. Los crea el Root, no Compose | — |
+
+Desde tu red de Tailscale solo existe la dirección `https://`. Los puertos 8080
+y 3000 no responden ahí: son de este equipo. La API queda bajo `/api` de esa
+misma dirección.
 
 ## Persistencia del Root
 
@@ -141,15 +156,19 @@ sockets ni credenciales:
 | `GET /system/status` | Estados operativos independientes | Setup local; futuro acceso del propietario |
 | `GET /system/info` | Identidad pública del Root y versión del runtime | Setup local; futuro acceso del propietario |
 | `GET /system/resources` | CPU del proceso y recursos visibles al contenedor | Setup local; futuro acceso del propietario |
+| `GET /system/caller` | Cómo ve el Root a quien pregunta: `{"via":"local"}` o `{"via":"tailnet","address","login"}` | Pública mínima |
 
 `configuration` informa `pending` o `ready` según `SetupModule`: un cubículo está
 configurado cuando tiene propietario. El estado no se guarda aparte; se deriva de
 la tabla `users`, así que no puede desalinearse de los datos. Hasta que exista la
 autenticación del propietario, `connectivity` se informa como `unknown`; no se
-infieren ni se persisten estados ficticios. El puerto publicado por Compose queda
-ligado a `127.0.0.1` por defecto. La autorización futura debe restringir
-`status`, `info` y `resources` y verificar la identidad en el servidor, sin
-confiar directamente en cabeceras proporcionadas por Tailscale.
+infieren ni se persisten estados ficticios. `status` añade `tailnetHttps`: si la
+red de Tailscale emite certificados, que es lo que necesita un Root para
+publicarse (`null` sin conexión). El puerto publicado por Compose queda ligado a
+`127.0.0.1` por defecto. La autorización futura debe restringir `status`, `info`
+y `resources` apoyándose en `CallerService`, que es el único lugar que decide
+cuándo se puede creer en las cabeceras de Tailscale (ver «Red privada de
+Tailscale»).
 
 ## Configuración inicial
 
@@ -177,16 +196,21 @@ Root; lo demás se comprueba contra Tailscale:
    conectado. Se busca en la lista de equipos que da LocalAPI, por IP, por
    nombre MagicDNS o por su primera etiqueta (`cubik-root`). A una dirección que
    no esté en esa lista nunca se le hace una llamada.
-3. Se busca la API de Cubik en esa dirección. Sirven tanto la del dashboard
-   (`:8080`, bajo `/api`) como la del Root (`:3000`).
+3. Se busca la API de Cubik en ese equipo. Primero donde un Root se publica:
+   `https://<nombre MagicDNS>/api`, comprobando su certificado. Si la persona
+   no escribió `https://` ni un puerto, después se prueban los puertos directos
+   (`:8080` bajo `/api` y `:3000`), que es como responde un Root fuera de
+   Docker. Un puerto escrito a propósito significa ese puerto, y `https://`
+   significa solo la dirección publicada.
 4. El Root debe tener su cubículo configurado y no ser otro miembro.
 5. El equipo se registra en `POST /devices` del Root y guarda el vínculo en
    `root-link.json`, junto a `identity.json`.
 
 Un miembro conserva su propio `identity.json`: su `serverId` sigue siendo suyo.
 Las llamadas al Root salen por el proxy HTTP de `tailscaled`
-(`TAILNET_PROXY_URL`) y solo admiten `http://`; Tailscale ya cifra el tráfico
-entre los dos equipos. Todavía no hay forma de deshacer la unión desde la API:
+(`TAILNET_PROXY_URL`). Para `https://` el proxy solo abre un túnel y el
+certificado se comprueba contra el nombre del Root. Todavía no hay forma de
+deshacer la unión desde la API:
 se borra `root-link.json` o el volumen de datos.
 
 ## Dispositivos
@@ -197,7 +221,7 @@ el Root. Sin autenticación en esta fase:
 | Endpoint | Responsabilidad |
 | --- | --- |
 | `GET /devices` | Dispositivos con su estado de conexión actual |
-| `POST /devices` | Un dispositivo se añade. Recibe `kind` (`phone` o `pc`), `name` y `tailnetAddress` |
+| `POST /devices` | Un dispositivo se añade. Recibe `kind` (`phone` o `pc`) y `name`; `tailnetAddress` solo desde el equipo del Root |
 | `DELETE /devices/:id` | Lo quita de la lista |
 
 - **Quién es cada dispositivo** se guarda en `devices` y `device_endpoints`,
@@ -207,15 +231,18 @@ el Root. Sin autenticación en esta fase:
   consulta. Sistema operativo, nombre en la red, cuenta y última conexión
   también vienen de Tailscale, no de lo que diga el cliente. Con Tailscale caído
   la lista se sigue viendo y `online` es `null`.
-- **`tailnetAddress`** es la dirección del propio dispositivo en la red (su
-  `100.x` o su nombre MagicDNS). Solo sirve para saber cuál de los equipos de la
-  red está pidiendo entrar; si no está en la red, se rechaza.
+- **Qué equipo se registra** depende de por dónde llega la llamada. Por
+  Tailscale es quien llama: el Root toma la dirección que entrega Tailscale
+  Serve e ignora `tailnetAddress`, así que nadie puede registrar a otro equipo.
+  Un celular solo envía `kind` y `name` a `https://<root>/api/devices`.
+- **`tailnetAddress`** solo se lee en una llamada hecha desde el propio equipo
+  del Root, donde no hay a quién identificar: es la forma de añadir a mano un
+  equipo de la red (su `100.x` o su nombre MagicDNS). Ahí es obligatoria
+  (`tailnet_address_required`).
 
-Límite conocido: `tailscaled` corre en modo userspace y entrega al Root las
-conexiones entrantes como si vinieran de `127.0.0.1`, así que el Root no puede
-comprobar con WhoIs quién llama. Hoy cualquier equipo de la red de Tailscale
-puede registrar a otro equipo de esa misma red. Quitar un dispositivo tampoco le
-corta el acceso: sigue en la red y puede registrarse de nuevo.
+Límite conocido: quitar un dispositivo no le corta el acceso. Sigue en la red de
+Tailscale y puede registrarse de nuevo. Cortarlo de verdad es tarea de las
+reglas de acceso de Tailscale o de la futura cuenta de propietario.
 
 ## Cubik Space
 
@@ -297,8 +324,46 @@ local ni el arranque del Root.
 
 Compose ejecuta `tailscaled` directamente en lugar del arranque por defecto de la
 imagen (`containerboot`). Ese arranque termina si nadie inicia sesión en 60
-segundos; cada salida reinicia el contenedor, cambia la URL de login y deja sin
-red a `app` y `ui`, que comparten su namespace.
+segundos, y cada salida reinicia el contenedor y cambia la URL de login.
+
+### Cómo entra la red de Tailscale
+
+`tailscaled` en modo userspace entrega a `127.0.0.1` de su propio contenedor
+cualquier conexión que llegue de la red de Tailscale, al puerto que se pida. Un
+servicio que viviera en ese contenedor sería alcanzable saltándose cualquier
+comprobación, aunque escuchara solo en `localhost`. Por eso en el contenedor de
+Tailscale no vive nada más, y el Root y el dashboard tienen los suyos:
+
+- **Una sola entrada.** Tailscale Serve publica `https://<equipo>.<red>.ts.net`
+  y lo reenvía a `ui:8081`, una puerta de nginx que Compose no publica. Desde la
+  red de Tailscale ningún otro puerto responde.
+- **Dos puertas en nginx** (`app/ui/nginx.conf`). La `8080` es la de este
+  equipo: borra las cabeceras de identidad y marca la petición como local. La
+  `8081` es la de Serve: deja pasar las cabeceras tal como Serve las escribió y
+  marca la petición como llegada por Tailscale.
+- **Quién llama.** Serve escribe la cuenta (`Tailscale-User-Login`) y la
+  dirección `100.x` de quien llama (`X-Forwarded-For`), y reemplaza las que el
+  cliente haya enviado. `CallerService` las cree con una condición: que la
+  petición llegue al Root desde nginx (`TRUSTED_GATEWAY_HOST`) y con la marca de
+  la puerta `8081`. Cualquier otra petición cuenta como local, diga lo que diga.
+- **El proxy de salida** con el que el Root llama a otros equipos
+  (`TAILNET_PROXY_URL`) escucha en la dirección de Docker del contenedor de
+  Tailscale, no en `127.0.0.1`, donde la red de Tailscale podría usarlo para
+  entrar a la red de Docker.
+
+Comprobado sobre una red de Tailscale real, llamando desde el propio nodo: por
+Serve el Root recibe la cuenta y la dirección verdaderas aunque la petición
+traiga otras; los puertos 3000, 8080, 8081, 1055 y 2375 rechazan la conexión; y
+una petición a la puerta local o directa al Root que dice venir de Tailscale
+cuenta como local. Falta repetirlo desde un segundo equipo.
+
+Dentro de la red de Docker no hay comprobación: quien alcance `ui:8081` puede
+escribir esas cabeceras. Ahí solo están los contenedores de Cubik y el propio
+equipo, que ya cuenta como local.
+
+Serve necesita que la red de Tailscale tenga certificados HTTPS activados. Sin
+ellos el contenedor lo reintenta cada 30 segundos y `GET /system/status`
+responde `tailnetHttps: false`, que la UI convierte en un aviso.
 
 Para el primer ingreso hay tres opciones:
 
@@ -319,12 +384,12 @@ sin autenticación en esta fase:
 | Endpoint | Responsabilidad |
 | --- | --- |
 | `GET /setup/tailscale/login` | URL de login de Tailscale mientras falta iniciar sesión; `null` en otro caso |
-| `GET /setup/connection` | Datos de enlace (identidad y `baseUrl`). 503 sin Tailscale conectado |
+| `GET /setup/connection` | Datos de enlace: identidad, `baseUrl` (`https://<equipo>.<red>.ts.net/`, abre el dashboard) y `apiUrl` (`baseUrl` + `api`, lo que llama un cliente). 503 sin Tailscale conectado |
 | `GET /setup/qr.png` | Los mismos datos como QR, generado en cada petición |
 
 La URL de login permite unir este Root a la cuenta de Tailscale de quien la
 abra. Solo existe antes de conectar, cuando el Root aún no es alcanzable por el
 tailnet, y el puerto local queda ligado a `127.0.0.1`; no publiques ese puerto
-en la red local antes de terminar el setup. La futura identificación de cada
-cliente debe consultar LocalAPI/WhoIs usando la conexión real; no debe confiar
-en cabeceras HTTP que un cliente pueda falsificar.
+en la red local antes de terminar el setup. La identidad de cada cliente sale de
+`CallerService`; ningún otro código debe leer las cabeceras de Tailscale por su
+cuenta, porque fuera de ese camino un cliente puede falsificarlas.

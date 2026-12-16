@@ -7,10 +7,12 @@ import {
   HttpCode,
   Param,
   Post,
+  Req,
   StandardSchemaValidationPipe,
   UsePipes,
 } from '@nestjs/common';
 
+import { CallerService, type CallerSource } from '../network/caller.service';
 import {
   deviceIdSchema,
   registerDeviceSchema,
@@ -21,7 +23,10 @@ import { DevicesService } from './devices.service';
 @Controller('devices')
 @UsePipes(new StandardSchemaValidationPipe())
 export class DevicesController {
-  constructor(private readonly devicesService: DevicesService) {}
+  constructor(
+    private readonly devicesService: DevicesService,
+    private readonly callerService: CallerService,
+  ) {}
 
   /** Who belongs to the cubicle and who is connected right now. */
   @Get()
@@ -36,8 +41,14 @@ export class DevicesController {
    */
   @Post()
   @Header('Cache-Control', 'no-store')
-  register(@Body({ schema: registerDeviceSchema }) input: RegisterDevice) {
-    return this.devicesService.register(input);
+  async register(
+    @Req() request: CallerSource,
+    @Body({ schema: registerDeviceSchema }) input: RegisterDevice,
+  ) {
+    return this.devicesService.register(
+      input,
+      await this.callerService.resolve(request),
+    );
   }
 
   @Delete(':id')

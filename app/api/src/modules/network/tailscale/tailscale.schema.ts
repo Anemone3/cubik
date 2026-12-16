@@ -11,6 +11,10 @@ export const tailscaleStatusSchema = z.object({
     })
     .nullable()
     .optional(),
+
+  // Names Tailscale can issue an HTTPS certificate for. Empty until the
+  // tailnet has HTTPS certificates turned on.
+  CertDomains: z.array(z.string()).nullish(),
 });
 
 export type TailscaleStatus = z.infer<typeof tailscaleStatusSchema>;

@@ -95,8 +95,8 @@ async function remove(id: string): Promise<void> {
         <div>
           <p class="mb-1 text-title-sm text-fg">Una computadora</p>
           <p>
-            Instala Cubik en ella, elige «Unirme a un cubículo» y escribe la dirección de este Root
-            en tu red de Tailscale.
+            Instala Cubik en ella, elige «Unirme a un cubículo» y escribe el nombre de este Root en
+            tu red de Tailscale.
           </p>
         </div>
       </div>

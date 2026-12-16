@@ -1,40 +1,48 @@
 name: cubik
 
 services:
+  # The only way in from the private network. Nothing else lives in this
+  # container's network: Tailscale hands every connection that arrives from the
+  # tailnet to 127.0.0.1 here, on whatever port was asked, so a service
+  # listening next to it would be reachable past any check. The Root and the
+  # dashboard are in containers of their own, and the tailnet reaches them only
+  # through Tailscale Serve, which is what says who is calling.
   tailscale:
     image: tailscale/tailscale:v1.106.4
     restart: unless-stopped
     init: true
 
     # The image's default boot (containerboot) exits when nobody signs in within
-    # 60 seconds. Each exit restarts this container, which replaces the login
-    # link and cuts off the services that share its network. Running tailscaled
+    # 60 seconds, and each exit replaces the login link. Running tailscaled
     # directly keeps one link valid for as long as the sign-in takes.
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
+        # The Root calls other machines of the tailnet through this proxy. It
+        # listens on this container's Docker address, not on 127.0.0.1: there
+        # the tailnet could reach it and use it to walk into the Docker network.
+        PROXY_ADDRESS="$$(hostname -i | cut -d' ' -f1)"
         (
           until tailscale --socket="$$TS_SOCKET" status --json >/dev/null 2>&1; do sleep 0.5; done
-          exec tailscale --socket="$$TS_SOCKET" up --reset --hostname="$$TS_HOSTNAME" --accept-dns=false $${TS_AUTHKEY:+--auth-key="$$TS_AUTHKEY"}
+          tailscale --socket="$$TS_SOCKET" up --reset --hostname="$$TS_HOSTNAME" --accept-dns=false $${TS_AUTHKEY:+--auth-key="$$TS_AUTHKEY"} || true
+          # Publishes the dashboard to the tailnet with HTTPS. It needs HTTPS
+          # certificates turned on in the tailnet; until someone does, this
+          # keeps asking and the reason shows in this container's log.
+          until tailscale --socket="$$TS_SOCKET" serve --bg --https=443 "$$TS_SERVE_TARGET"; do sleep 30; done
         ) &
-        exec tailscaled --tun=userspace-networking --statedir="$$TS_STATE_DIR" --socket="$$TS_SOCKET" --outbound-http-proxy-listen="$$TS_OUTBOUND_HTTP_PROXY_LISTEN"
+        exec tailscaled --tun=userspace-networking --statedir="$$TS_STATE_DIR" --socket="$$TS_SOCKET" --outbound-http-proxy-listen="$$PROXY_ADDRESS:1055"
 
     environment:
       TS_AUTHKEY: "${TS_AUTHKEY:-}"
       TS_HOSTNAME: "${TAILSCALE_HOSTNAME:-cubik-root}"
       TS_STATE_DIR: /var/lib/tailscale
       TS_SOCKET: /var/run/tailscale/tailscaled.sock
-      TS_OUTBOUND_HTTP_PROXY_LISTEN: 127.0.0.1:1055
+      # The dashboard's door for the tailnet. See app/ui/nginx.conf.
+      TS_SERVE_TARGET: http://ui:8081
 
     volumes:
       - tailscale-state:/var/lib/tailscale
       - tailscale-socket:/var/run/tailscale
-
-    ports:
-      # Dashboard (UI). This is the address to open in the browser.
-      - "${LOCAL_HTTP_HOST:-127.0.0.1}:${LOCAL_UI_PORT:-8080}:8080"
-      # Root API.
-      - "${LOCAL_HTTP_HOST:-127.0.0.1}:${LOCAL_HTTP_PORT:-3000}:3000"
 
     healthcheck:
       test: ["CMD-SHELL", "tailscale --socket=\"$$TS_SOCKET\" status --json --peers=false >/dev/null"]
@@ -42,13 +50,6 @@ services:
       timeout: 3s
       start_period: 5s
       retries: 3
-
-    # The Root and the UI share this container's network, so these are the
-    # networks the Root can reach.
-    networks:
-      - default
-      - docker-api
-      - spaces
 
   # The Root creates one container per Cubik Space, which takes control of
   # Docker. It never gets the Docker socket itself: this proxy stands in between
@@ -65,7 +66,7 @@ services:
 
     command:
       - -listenip=0.0.0.0
-      - -allowfrom=tailscale
+      - -allowfrom=app
       - -allowGET=/(v1\.[0-9]+/)?(version|containers/json|containers/cubik-space-[a-f0-9]{12}/(json|logs))
       - -allowPOST=/(v1\.[0-9]+/)?containers/(create|cubik-space-[a-f0-9]{12}/start)
       - -allowDELETE=/(v1\.[0-9]+/)?containers/cubik-space-[a-f0-9]{12}
@@ -87,14 +88,11 @@ services:
     restart: unless-stopped
     init: true
 
-    network_mode: "service:tailscale"
-
     depends_on:
       docker-proxy:
         condition: service_started
       tailscale:
         condition: service_started
-        restart: true
 
     environment:
       NODE_ENV: production
@@ -103,8 +101,11 @@ services:
       DATA_DIR: /var/lib/cubiculo
       STORAGE_ROOT: /storage
       TAILSCALE_SOCKET: /var/run/tailscale/tailscaled.sock
-      TAILNET_PROXY_URL: http://127.0.0.1:1055
+      TAILNET_PROXY_URL: http://tailscale:1055
       TAILSCALE_TIMEOUT_MS: "${TAILSCALE_TIMEOUT_MS:-5000}"
+      # Who a caller is counts only when the request comes from the dashboard's
+      # nginx, on the door Tailscale Serve uses.
+      TRUSTED_GATEWAY_HOST: ui
       LOG_LEVEL: "${LOG_LEVEL:-info}"
       TZ: "${TZ:-UTC}"
       DOCKER_API_URL: http://docker-proxy:2375
@@ -128,6 +129,15 @@ services:
       # the machine has to be mounted for the Root to start.
       - root-storage:/storage
 
+    ports:
+      # Root API, for this machine only.
+      - "${LOCAL_HTTP_HOST:-127.0.0.1}:${LOCAL_HTTP_PORT:-3000}:3000"
+
+    networks:
+      - default
+      - docker-api
+      - spaces
+
   ui:
     build:
       context: .
@@ -135,13 +145,11 @@ services:
 
     restart: unless-stopped
 
-    # Same network namespace as the Root: nginx proxies /api to 127.0.0.1:3000.
-    network_mode: "service:tailscale"
-
-    depends_on:
-      tailscale:
-        condition: service_started
-        restart: true
+    ports:
+      # Dashboard, for this machine only. This is the address to open in the
+      # browser. The tailnet enters through Tailscale Serve instead, on a door
+      # that is not published here.
+      - "${LOCAL_HTTP_HOST:-127.0.0.1}:${LOCAL_UI_PORT:-8080}:8080"
 
 networks:
   # Root to Docker proxy. No route to the outside.

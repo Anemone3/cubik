@@ -48,6 +48,11 @@ const TAILSCALE_ENVS = {
   TAILNET_PROXY_URL: httpUrl.default('http://127.0.0.1:1055'),
 
   TAILSCALE_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
+
+  // Host the Root accepts Tailscale's identity headers from: the dashboard's
+  // nginx, the only thing Tailscale Serve reaches. Empty means no one, so every
+  // caller counts as local. That is the right answer outside Docker.
+  TRUSTED_GATEWAY_HOST: z.string().trim().default(''),
 };
 
 export const HOST_OPERATING_SYSTEMS = ['linux', 'windows', 'macos'] as const;

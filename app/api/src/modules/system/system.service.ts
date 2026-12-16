@@ -29,6 +29,16 @@ type TailscaleState =
   | 'disconnected'
   | 'unavailable';
 
+interface TailscaleSnapshot {
+  readonly state: TailscaleState;
+  /**
+   * Whether the tailnet issues HTTPS certificates, which is what publishing
+   * this Root to its devices needs. `null` while not connected.
+   */
+  readonly https: boolean | null;
+  readonly expiresAt: number;
+}
+
 export function normalizeTailscaleBackendState(
   backendState: string,
 ): TailscaleState {
@@ -51,8 +61,7 @@ export function normalizeTailscaleBackendState(
 
 @Injectable()
 export class SystemService {
-  private tailscaleCache:
-    { readonly expiresAt: number; readonly state: TailscaleState } | undefined;
+  private tailscaleCache: TailscaleSnapshot | undefined;
 
   constructor(
     @Inject(RUNTIME_PATHS) private readonly paths: RuntimePaths,
@@ -82,7 +91,7 @@ export class SystemService {
   async getStatus() {
     const [readiness, tailscale] = await Promise.all([
       this.getReadiness(),
-      this.getTailscaleState(),
+      this.getTailscale(),
     ]);
 
     return {
@@ -96,7 +105,8 @@ export class SystemService {
       storage: readiness.checks.directories,
       identity: readiness.checks.identity,
       connectivity: 'unknown' as const,
-      tailscale,
+      tailscale: tailscale.state,
+      tailnetHttps: tailscale.https,
     };
   }
 
@@ -207,25 +217,29 @@ export class SystemService {
     }
   }
 
-  private async getTailscaleState(): Promise<TailscaleState> {
+  private async getTailscale(): Promise<TailscaleSnapshot> {
     const now = Date.now();
     if (this.tailscaleCache && this.tailscaleCache.expiresAt > now) {
-      return this.tailscaleCache.state;
+      return this.tailscaleCache;
     }
 
     let state: TailscaleState;
+    let https: boolean | null = null;
     try {
       const status = await this.tailscaleService.getStatus();
       state = normalizeTailscaleBackendState(status.BackendState);
+      // Only a connected machine knows whether it may have a certificate.
+      if (state === 'connected') https = (status.CertDomains ?? []).length > 0;
     } catch {
       state = 'unavailable';
     }
 
     this.tailscaleCache = {
       state,
+      https,
       expiresAt: now + TAILSCALE_STATUS_CACHE_MS,
     };
-    return state;
+    return this.tailscaleCache;
   }
 
   private async getFilesystemUsage(path: string) {

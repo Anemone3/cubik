@@ -13,7 +13,7 @@ const system = useSystemStore()
       cualquier lugar, sin exponerlo a Internet.
     </p>
 
-    <TailscaleLink :state="system.tailscale" />
+    <TailscaleLink :state="system.tailscale" :https="system.tailnetHttps" />
 
     <p class="mt-6 text-body-sm text-fg-subtle">
       ¿Aún no tienes cuenta? Puedes crearla gratis al iniciar sesión. Si prefieres hacerlo después,

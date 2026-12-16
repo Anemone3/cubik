@@ -121,12 +121,19 @@ async function createMachine(scratch, name, proxyUrl) {
   const rootLink = await RootLinkStore.initialize(linkPath);
   const tailscale = new TailscaleService(config);
   const setup = new SetupService(database, identity, rootLink);
+  const devices = new DevicesService(database, setup, tailscale);
 
   return Object.assign(machine, {
     identity,
     setup,
     linkPath,
-    devices: new DevicesService(database, setup, tailscale),
+    devices: {
+      list: () => devices.list(),
+      remove: (id) => devices.remove(id),
+      // At the machine unless a test says the call came through Tailscale.
+      register: (input, caller = { via: 'local' }) =>
+        devices.register(input, caller),
+    },
     join: new JoinService(setup, identity, tailscale, rootLink),
     async stop() {
       await close(localApi);
@@ -162,7 +169,15 @@ function serveCubik(machine) {
         return send(200, machine.setup.getState());
       }
       if (route === 'POST /api/devices') {
-        return void machine.devices.register(JSON.parse(text)).then(
+        // What Tailscale Serve hands the Root: the caller is the PC, whatever
+        // the body says.
+        const caller = {
+          via: 'tailnet',
+          address: PC_NODE.TailscaleIPs[0],
+          login: 'ana@example.com',
+        };
+
+        return void machine.devices.register(JSON.parse(text), caller).then(
           (device) => send(201, device),
           (error) => send(error.getStatus(), error.getResponse()),
         );
@@ -270,11 +285,17 @@ test('Un equipo se une a un Root por su URL y el Root lo registra', async () => 
 
     pc.status = statusOf(PC_NODE, [ROOT_NODE, PHONE_NODE]);
 
+    // HTTPS is how a Root publishes itself. This one does not, and with
+    // `https://` nothing else is tried.
     assert.equal(
       await problemOf(
         pc.join.join({ ...input, rootUrl: 'https://cubik-root' }),
       ),
-      'url_not_http',
+      'root_unreachable',
+    );
+    assert.equal(
+      await problemOf(pc.join.join({ ...input, rootUrl: 'ftp://cubik-root' })),
+      'url_invalid',
     );
     assert.equal(
       await problemOf(pc.join.join({ ...input, rootUrl: 'http://' })),
@@ -492,6 +513,40 @@ test('El Root registra dispositivos y dice quién está conectado', async () => 
     // Taken off the list, it can ask to be added again and is a new device.
     root.status = statusOf(ROOT_NODE, [PC_NODE, PHONE_NODE]);
     assert.notEqual((await root.devices.register(phone)).id, registered.id);
+
+    // Through Tailscale the device is whoever called. It needs no address of
+    // its own, and naming another machine does not make it that machine.
+    const viaTailnet = (address) => ({
+      via: 'tailnet',
+      address,
+      login: 'ana@example.com',
+    });
+    const self = await root.devices.register(
+      { kind: 'phone', name: 'Pixel por Tailscale' },
+      viaTailnet('100.64.0.3'),
+    );
+
+    assert.equal(self.tailnetName, 'pixel.tail1234.ts.net');
+
+    const impostor = await root.devices.register(
+      { kind: 'phone', name: 'Dice ser la PC', tailnetAddress: 'pc-ana' },
+      viaTailnet('100.64.0.3'),
+    );
+
+    assert.equal(impostor.id, self.id);
+    assert.equal(impostor.tailnetName, 'pixel.tail1234.ts.net');
+
+    assert.equal(
+      await problemOf(
+        root.devices.register({ kind: 'phone', name: 'x' }, viaTailnet(null)),
+      ),
+      'device_not_in_tailnet',
+    );
+    // At the machine there is no caller to read, so the address is needed.
+    assert.equal(
+      await problemOf(root.devices.register({ kind: 'phone', name: 'x' })),
+      'tailnet_address_required',
+    );
   } finally {
     await root.stop();
     rmSync(scratch, { recursive: true, force: true });

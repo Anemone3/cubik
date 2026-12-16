@@ -6,8 +6,10 @@ export interface PairingPayload {
   cubicleId: string
   serverId: string
   name: string
-  /** The Root's address inside the private Tailscale network. */
+  /** The Root inside the private Tailscale network. Opens the dashboard. */
   baseUrl: string
+  /** Where the Root's API answers. What the phone app calls. */
+  apiUrl: string
 }
 
 /** Fails with 503 while Tailscale is not connected: there is no address yet. */

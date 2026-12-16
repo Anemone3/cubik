@@ -48,7 +48,6 @@ export interface RootLinkStatus {
 export type JoinProblem =
   | 'already_configured'
   | 'url_invalid'
-  | 'url_not_http'
   | 'tailscale_not_connected'
   | 'root_not_in_tailnet'
   | 'root_is_this_machine'

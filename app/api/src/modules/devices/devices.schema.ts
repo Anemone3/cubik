@@ -9,10 +9,11 @@ export const registerDeviceSchema = z.object({
   name: z.string().trim().min(1).max(60),
   /**
    * The device's own address in the tailnet: its 100.x address or its MagicDNS
-   * name. It only says which machine of the network is asking; what Cubik
-   * stores about that machine comes from Tailscale.
+   * name. Only read for a call made at the machine itself. A device that calls
+   * through Tailscale is identified by Tailscale, and this is ignored: nobody
+   * gets to say which machine they are.
    */
-  tailnetAddress: z.string().trim().min(1).max(253),
+  tailnetAddress: z.string().trim().min(1).max(253).optional(),
 });
 
 export type RegisterDevice = z.infer<typeof registerDeviceSchema>;
@@ -40,6 +41,7 @@ export interface Device {
 export type DeviceProblem =
   | 'not_a_root'
   | 'tailscale_not_connected'
+  | 'tailnet_address_required'
   | 'device_not_in_tailnet'
   | 'device_is_this_root'
   | 'device_not_found';

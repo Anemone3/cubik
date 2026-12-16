@@ -20,6 +20,8 @@ export class PairingService {
     return {
       ...identity,
       baseUrl,
+      // `baseUrl` always ends in a slash.
+      apiUrl: `${baseUrl}api`,
     };
   }
 

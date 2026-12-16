@@ -102,7 +102,7 @@ export class JoinService {
     if (!root) throw new JoinException('root_not_in_tailnet');
     if (!root.online) throw new JoinException('root_offline');
 
-    const { apiUrl, info } = await this.findApi(root, typed.port);
+    const { apiUrl, info } = await this.findApi(root, typed);
 
     if (info.root.id === this.identityService.getIdentity().serverId) {
       throw new JoinException('root_is_this_machine');
@@ -166,17 +166,28 @@ export class JoinService {
   }
 
   /**
-   * Finds where the Root's API answers. People copy the address they open the
-   * dashboard with as often as the API's own, so both are tried.
+   * Finds where the Root's API answers. A Root publishes itself with HTTPS on
+   * its Tailscale name, with the API under /api, so that comes first. One that
+   * runs outside Docker exposes its ports instead, and people copy the address
+   * they open the dashboard with as often as the API's own, so both are tried.
    */
   private async findApi(
     root: TailnetNode,
-    port: string,
+    typed: URL,
   ): Promise<{ apiUrl: string; info: RemoteInfo }> {
     const host = hostOf(root);
-    const candidates = port
-      ? [`http://${host}:${port}`, `http://${host}:${port}/api`]
+    // A certificate is for a name. A machine without one has nothing to publish.
+    const published = root.dnsName ? [`https://${root.dnsName}/api`] : [];
+    const direct = typed.port
+      ? [`http://${host}:${typed.port}`, `http://${host}:${typed.port}/api`]
       : [`http://${host}:${DASHBOARD_PORT}/api`, `http://${host}:${API_PORT}`];
+    const candidates =
+      typed.protocol === 'https:'
+        ? published
+        : // A port typed on purpose means that port.
+          typed.port
+          ? direct
+          : [...published, ...direct];
     let answered = false;
 
     for (const apiUrl of candidates) {
@@ -267,7 +278,9 @@ function parseRootUrl(input: string): URL {
     throw new JoinException('url_invalid');
   }
 
-  if (url.protocol !== 'http:') throw new JoinException('url_not_http');
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new JoinException('url_invalid');
+  }
   if (url.username || url.password) throw new JoinException('url_invalid');
 
   return url;

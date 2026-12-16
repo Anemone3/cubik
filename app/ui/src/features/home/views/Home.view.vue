@@ -55,7 +55,10 @@ const title = computed(() => setup.state.data?.cubicleName ?? system.cubicleName
 
           <section class="flex flex-col gap-3">
             <h2 class="text-title-md text-fg">Red privada</h2>
-            <TailscaleLink :state="data.tailscale" />
+            <TailscaleLink
+              :state="data.tailscale"
+              :https="setup.isMember ? undefined : data.tailnetHttps"
+            />
           </section>
         </div>
       </template>

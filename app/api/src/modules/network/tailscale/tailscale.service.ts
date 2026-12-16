@@ -5,6 +5,8 @@ import {
 } from '@nestjs/common';
 
 import { get, request, type IncomingMessage } from 'node:http';
+import { request as secureRequest } from 'node:https';
+import { connect as connectTls } from 'node:tls';
 
 import {
   tailscaleStatusSchema,
@@ -57,8 +59,11 @@ export class TailscaleService {
 
   /**
    * Calls another machine of the tailnet. This process is not on that network
-   * itself: tailscaled is, and it lends an HTTP proxy to reach it. Plain HTTP
-   * only, which Tailscale already encrypts between the two machines.
+   * itself: tailscaled is, and it lends an HTTP proxy to reach it.
+   *
+   * `https:` is how a Root publishes itself, with a certificate for its
+   * Tailscale name, which is checked. `http:` is for a machine that exposes a
+   * port directly; Tailscale still encrypts between the two.
    *
    * Rejects when nothing answers. Any answer resolves, whatever its status.
    */
@@ -70,52 +75,99 @@ export class TailscaleService {
       this.config.get('TAILNET_PROXY_URL', { infer: true }),
     );
     const timeout = this.config.get('TAILSCALE_TIMEOUT_MS', { infer: true });
+    const signal = AbortSignal.timeout(timeout);
     const payload =
       init.body === undefined ? undefined : JSON.stringify(init.body);
+    const options = {
+      method: init.method ?? 'GET',
+      headers: {
+        host: url.host,
+        accept: 'application/json',
+        ...(payload === undefined
+          ? {}
+          : {
+              'content-type': 'application/json',
+              'content-length': Buffer.byteLength(payload),
+            }),
+      },
+      signal,
+    };
 
     return new Promise((resolve, reject) => {
-      const outgoing = request(
-        {
-          host: proxy.hostname,
-          port: proxy.port || 80,
-          method: init.method ?? 'GET',
-          // The whole URL as the path is how a proxy is told where to go.
-          path: url.href,
-          headers: {
-            host: url.host,
-            accept: 'application/json',
-            ...(payload === undefined
-              ? {}
-              : {
-                  'content-type': 'application/json',
-                  'content-length': Buffer.byteLength(payload),
-                }),
+      const onResponse = (response: IncomingMessage) => {
+        const read = async (): Promise<TailnetResponse> => {
+          const text = await readBody(response);
+          let body: unknown = null;
+
+          try {
+            body = JSON.parse(text);
+          } catch {
+            // Not JSON: the status is all there is to say.
+          }
+
+          return { status: response.statusCode ?? 0, body };
+        };
+
+        void read().then(resolve, reject);
+      };
+
+      if (url.protocol !== 'https:') {
+        const outgoing = request(
+          {
+            ...options,
+            host: proxy.hostname,
+            port: proxy.port || 80,
+            // The whole URL as the path is how a proxy is told where to go.
+            path: url.href,
           },
-          signal: AbortSignal.timeout(timeout),
-        },
-        (response) => {
-          const read = async (): Promise<TailnetResponse> => {
-            const text = await readBody(response);
-            let body: unknown = null;
+          onResponse,
+        );
 
-            try {
-              body = JSON.parse(text);
-            } catch {
-              // Not JSON: the status is all there is to say.
-            }
+        outgoing.once('error', reject);
+        outgoing.end(payload);
+        return;
+      }
 
-            return { status: response.statusCode ?? 0, body };
-          };
+      // TLS cannot be handed to the proxy: it only opens a tunnel, and the
+      // conversation inside it is with the other machine.
+      const port = url.port || '443';
+      const tunnel = request({
+        host: proxy.hostname,
+        port: proxy.port || 80,
+        method: 'CONNECT',
+        path: `${url.hostname}:${port}`,
+        signal,
+      });
 
-          void read().then(resolve, reject);
-        },
-      );
+      tunnel.once('error', reject);
+      tunnel.once('connect', (answer, socket) => {
+        if (answer.statusCode !== 200) {
+          socket.destroy();
+          reject(new Error(`Tailnet proxy answered ${answer.statusCode}`));
+          return;
+        }
 
-      outgoing.once('error', reject);
-      outgoing.end(payload);
+        const outgoing = secureRequest(
+          {
+            ...options,
+            host: url.hostname,
+            port,
+            path: `${url.pathname}${url.search}`,
+            agent: false,
+            createConnection: () =>
+              connectTls({ socket, servername: url.hostname }),
+          },
+          onResponse,
+        );
+
+        outgoing.once('error', reject);
+        outgoing.end(payload);
+      });
+      tunnel.end();
     });
   }
 
+  /** Where this Root answers inside the tailnet: HTTPS on its Tailscale name. */
   async getBaseUrl(): Promise<string> {
     const status = await this.getStatus();
 

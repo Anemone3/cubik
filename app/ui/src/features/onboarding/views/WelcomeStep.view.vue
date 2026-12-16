@@ -32,8 +32,8 @@ const REQUIREMENTS: Record<OnboardingRole, { iconPath: string; title: string; de
       },
       {
         iconPath: ICON.brand,
-        title: 'La dirección del Root',
-        detail: 'La que usas para abrirlo desde otro equipo, por ejemplo http://cubik-root:8080.',
+        title: 'El nombre del Root en Tailscale',
+        detail: 'El que aparece en tu lista de equipos de Tailscale, por ejemplo cubik-root.',
       },
     ],
   }

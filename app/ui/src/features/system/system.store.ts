@@ -15,6 +15,7 @@ export const useSystemStore = defineStore('system', () => {
 
   const isRootReady = computed(() => snapshot.value.data?.readiness.status === 'ready')
   const tailscale = computed<TailscaleState | null>(() => snapshot.value.data?.tailscale ?? null)
+  const tailnetHttps = computed(() => snapshot.value.data?.tailnetHttps ?? null)
   const cubicleName = computed(() => snapshot.value.data?.info.cubicle.name ?? 'Cubik')
 
   async function refresh(): Promise<void> {
@@ -26,5 +27,5 @@ export const useSystemStore = defineStore('system', () => {
     }
   }
 
-  return { snapshot, isRootReady, tailscale, cubicleName, refresh }
+  return { snapshot, isRootReady, tailscale, tailnetHttps, cubicleName, refresh }
 })

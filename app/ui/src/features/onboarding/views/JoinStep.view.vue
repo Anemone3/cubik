@@ -48,8 +48,8 @@ async function join(): Promise<void> {
   <section>
     <h1 class="mb-2 text-headline-lg">Únete a tu cubículo</h1>
     <p class="mb-8 text-body-lg text-fg-muted">
-      Este equipo se conecta al Root por tu red privada de Tailscale. Solo necesitas la dirección
-      del Root.
+      Este equipo se conecta al Root por tu red privada de Tailscale. Solo necesitas el nombre del
+      Root en esa red.
     </p>
 
     <!-- Joined: what is left is to see that the link works. -->
@@ -68,9 +68,9 @@ async function join(): Promise<void> {
         <fieldset :disabled="!isConnected || isJoining" class="flex flex-col gap-6">
           <TextField
             v-model="rootUrl"
-            label="Dirección del Root"
-            placeholder="http://cubik-root:8080"
-            hint="La que usas para abrir el Root desde otro equipo de tu red de Tailscale."
+            label="Nombre del Root en Tailscale"
+            placeholder="cubik-root"
+            hint="El nombre con el que aparece en tu lista de equipos de Tailscale. También sirve su dirección completa."
           />
           <TextField
             v-model="deviceName"

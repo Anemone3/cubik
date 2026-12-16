@@ -10,10 +10,17 @@ import Spinner from '@/shared/ui/Spinner.vue'
 
 import { getTailscaleLoginUrl } from '../pairing.api'
 
-/** `null` while the Root has not answered yet. */
-const props = defineProps<{ state: TailscaleState | null }>()
+/**
+ * `state` is `null` while the Root has not answered yet.
+ *
+ * `https` is only passed on a Root, which its devices reach by HTTPS: `false`
+ * means the tailnet has no certificates turned on, so being connected is not
+ * enough yet. A machine that joins a Root needs none and leaves it out.
+ */
+const props = defineProps<{ state: TailscaleState | null; https?: boolean | null }>()
 
 const ADMIN_MACHINES_URL = 'https://login.tailscale.com/admin/machines'
+const ADMIN_DNS_URL = 'https://login.tailscale.com/admin/dns'
 
 const loginUrl = ref<string | null>(null)
 
@@ -51,9 +58,21 @@ const COPY: Record<TailscaleState, { title: string; detail: string }> = {
   },
 }
 
-const copy = computed(() =>
-  props.state ? COPY[props.state] : { title: 'Consultando Tailscale', detail: '' },
-)
+const HTTPS_COPY = {
+  title: 'Falta activar HTTPS en Tailscale',
+  detail:
+    'Tus dispositivos entran a este Root por HTTPS. Actívalo una vez en los ajustes de Tailscale: DNS, y abajo «HTTPS Certificates». Esta pantalla se actualiza sola.',
+}
+
+/** Connected, but the tailnet does not hand out the certificate a Root needs. */
+const needsHttps = computed(() => props.state === 'connected' && props.https === false)
+const isReady = computed(() => props.state === 'connected' && !needsHttps.value)
+
+const copy = computed(() => {
+  if (needsHttps.value) return HTTPS_COPY
+
+  return props.state ? COPY[props.state] : { title: 'Consultando Tailscale', detail: '' }
+})
 const isWaiting = computed(() => props.state === null || props.state === 'starting')
 </script>
 
@@ -61,10 +80,10 @@ const isWaiting = computed(() => props.state === null || props.state === 'starti
   <div class="flex items-start gap-4 rounded-md bg-surface px-4 py-4">
     <span
       class="flex size-8 shrink-0 items-center justify-center rounded-full"
-      :class="state === 'connected' ? 'bg-accent text-on-accent' : 'bg-panel text-fg-muted'"
+      :class="isReady ? 'bg-accent text-on-accent' : 'bg-panel text-fg-muted'"
     >
       <Spinner v-if="isWaiting" />
-      <Icon v-else :path="state === 'connected' ? ICON.check : ICON.alert" />
+      <Icon v-else :path="isReady ? ICON.check : ICON.alert" />
     </span>
 
     <div class="flex min-w-0 flex-1 flex-col gap-3" aria-live="polite">
@@ -73,7 +92,12 @@ const isWaiting = computed(() => props.state === null || props.state === 'starti
         <p v-if="copy.detail" class="mt-0.5 text-body-md text-fg-muted">{{ copy.detail }}</p>
       </div>
 
-      <template v-if="state === 'needs_login'">
+      <Button v-if="needsHttps" :href="ADMIN_DNS_URL" class="self-start">
+        Abrir los ajustes de Tailscale
+        <Icon :path="ICON.arrowUpRight" />
+      </Button>
+
+      <template v-else-if="state === 'needs_login'">
         <Button v-if="loginUrl" :href="loginUrl" class="self-start">
           Iniciar sesión en Tailscale
           <Icon :path="ICON.arrowUpRight" />

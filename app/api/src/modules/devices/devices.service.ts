@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { Database } from '../../db/database';
 import { deviceEndpoints, devices, networkSettings } from '../../db/schema';
+import type { Caller } from '../network/caller.service';
 import {
   findNode,
   type Tailnet,
@@ -87,11 +88,27 @@ export class DevicesService {
   /**
    * Adds a device to the cubicle, or refreshes it when the same machine asks
    * again: a device is the machine Tailscale knows, not the name it was given.
+   *
+   * Which machine it is depends on how the call arrived. Through Tailscale it
+   * is the caller itself, by the address Tailscale reports. At the machine it
+   * is the one named in `tailnetAddress`, which is how the owner adds a device
+   * by hand.
    */
-  async register(input: RegisterDevice): Promise<Device> {
+  async register(input: RegisterDevice, caller: Caller): Promise<Device> {
     const ownerId = this.setupService.getOwnerId();
 
     if (!ownerId) throw new DeviceException('not_a_root');
+
+    const address =
+      caller.via === 'tailnet' ? caller.address : input.tailnetAddress;
+
+    if (!address) {
+      throw new DeviceException(
+        caller.via === 'tailnet'
+          ? 'device_not_in_tailnet'
+          : 'tailnet_address_required',
+      );
+    }
 
     const tailnet = await this.readTailnet();
     const self = tailnet.self;
@@ -99,11 +116,11 @@ export class DevicesService {
     if (!tailnet.connected || !self) {
       throw new DeviceException('tailscale_not_connected');
     }
-    if (findNode([self], input.tailnetAddress)) {
+    if (findNode([self], address)) {
       throw new DeviceException('device_is_this_root');
     }
 
-    const node = findNode(tailnet.peers, input.tailnetAddress);
+    const node = findNode(tailnet.peers, address);
 
     if (!node) throw new DeviceException('device_not_in_tailnet');
 

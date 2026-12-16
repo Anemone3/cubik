@@ -1,42 +1,37 @@
-import {
-    Controller,
-    Get,
-    Header,
-    StreamableFile,
-} from '@nestjs/common';
+import { Controller, Get, Header, StreamableFile } from '@nestjs/common';
 import { PairingService } from './pairing.service.js';
 
 @Controller('setup')
 export class PairingController {
-    constructor(private readonly pairingService: PairingService) { }
+  constructor(private readonly pairingService: PairingService) {}
 
-    @Get('connection')
-    @Header('Cache-Control', 'no-store')
-    getConnection() {
-        return this.pairingService.getPayload();
-    }
+  @Get('connection')
+  @Header('Cache-Control', 'no-store')
+  getConnection() {
+    return this.pairingService.getPayload();
+  }
 
-    @Get('tailscale/login')
-    @Header('Cache-Control', 'no-store')
-    getTailscaleLogin() {
-        return this.pairingService.getTailscaleLogin();
-    }
+  @Get('tailscale/login')
+  @Header('Cache-Control', 'no-store')
+  getTailscaleLogin() {
+    return this.pairingService.getTailscaleLogin();
+  }
 
-    @Get('qr.png')
-    @Header('Cache-Control', 'no-store')
-    async getQr(): Promise<StreamableFile> {
-        const image = await this.pairingService.getQrPng();
+  @Get('qr.png')
+  @Header('Cache-Control', 'no-store')
+  async getQr(): Promise<StreamableFile> {
+    const image = await this.pairingService.getQrPng();
 
-        return new StreamableFile(image, {
-            type: 'image/png',
-        });
-    }
+    return new StreamableFile(image, {
+      type: 'image/png',
+    });
+  }
 
-    @Get()
-    @Header('Content-Type', 'text/html; charset=utf-8')
-    @Header('Cache-Control', 'no-store')
-    getSetupPage(): string {
-        return `<!doctype html>
+  @Get()
+  @Header('Content-Type', 'text/html; charset=utf-8')
+  @Header('Cache-Control', 'no-store')
+  getSetupPage(): string {
+    return `<!doctype html>
 <html lang="es">
   <head>
     <meta charset="utf-8">
@@ -66,5 +61,5 @@ export class PairingController {
     <a href="/setup/connection">Ver configuración del enlace</a>
   </body>
 </html>`;
-    }
+  }
 }

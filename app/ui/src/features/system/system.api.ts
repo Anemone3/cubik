@@ -31,6 +31,11 @@ export interface SystemInfo {
 export interface SystemSnapshot {
   readiness: Readiness
   tailscale: TailscaleState
+  /**
+   * Whether the tailnet issues HTTPS certificates, which is how the devices
+   * reach a Root. `null` while Tailscale is not connected.
+   */
+  tailnetHttps: boolean | null
   info: SystemInfo
 }
 
@@ -53,11 +58,11 @@ async function getReadiness(): Promise<Readiness> {
 export async function getSystemSnapshot(): Promise<SystemSnapshot> {
   const [readiness, status, info] = await Promise.all([
     getReadiness(),
-    getJson<{ tailscale: TailscaleState }>('/system/status'),
+    getJson<{ tailscale: TailscaleState; tailnetHttps: boolean | null }>('/system/status'),
     getJson<SystemInfo>('/system/info'),
   ])
 
-  return { readiness, tailscale: status.tailscale, info }
+  return { readiness, tailscale: status.tailscale, tailnetHttps: status.tailnetHttps, info }
 }
 
 export interface StorageUsage {
