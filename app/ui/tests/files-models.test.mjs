@@ -21,6 +21,7 @@ test('Los modelos de archivos resumen, filtran y ordenan', async (t) => {
     sizeBytes,
     uploadedAt: at,
     modifiedAt: at + 1,
+    state: 'live',
   })
   const files = [
     file('1', 'a', 'Canción 10.flac', 'audio', 30, 3),

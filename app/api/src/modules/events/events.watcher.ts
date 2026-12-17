@@ -110,6 +110,11 @@ export class EventsWatcher implements OnModuleInit, OnModuleDestroy {
     this.state({ type: 'root.link', data: await this.joinService.getLink() });
 
     await this.notice('root-spaces', () => this.rootSpacesService.list());
+    await this.notice('files', async () => {
+      const response = await this.joinService.requestRoot('/files/revision');
+
+      return response.body;
+    });
   }
 
   /** A state is said the first time it is known and each time it differs. */

@@ -207,7 +207,7 @@ cambia algo sigue siendo una llamada HTTP. Llegan dos clases de evento, en JSON:
 | --- | --- |
 | `system.status` | Estado de conexión de Tailscale: `data.tailscale` y `data.tailnetHttps` |
 | `root.link` | Solo en un miembro: el vínculo con su Root, igual que `GET /setup/link` |
-| `system.changed`, `setup.changed`, `spaces.changed`, `root-spaces.changed`, `devices.changed` | Nada. Avisa de que eso cambió; quien lo muestra lo vuelve a leer por HTTP |
+| `system.changed`, `setup.changed`, `spaces.changed`, `root-spaces.changed`, `devices.changed`, `files.changed` | Nada. Avisa de que eso cambió; quien lo muestra lo vuelve a leer por HTTP |
 
 Los estados viajan con su valor y se envían al conectar y cada vez que cambian.
 Los avisos no llevan datos a propósito: el dato se lee por REST, que es la única
@@ -282,9 +282,7 @@ Cómo funciona:
 
 Límites:
 
-- La cuota cuenta lo reservado y lo que espera en el buzón, no lo que ya está
-  dentro de la carpeta del espacio: eso lo dirá el índice (fase 3 de
-  `docs/file-movement.md`). La cantidad máxima de archivos aún no se aplica.
+- **La cuota cuenta todo lo comprometido.** Suma los bytes que el índice ya ve en el espacio, las reservas de subidas activas y lo que espera en el buzón. La cantidad máxima de archivos aún no se aplica.
 - El Root todavía no lista los espacios de las otras computadoras: el `spaceId`
   de uno se ve en el dashboard de esa computadora, en «Espacios».
 
@@ -371,6 +369,7 @@ responden con `{ "type": "ack", "id" }`, con `data` o con `error.code`.
 | Dirección | Tipo | Qué lleva |
 | --- | --- | --- |
 | PC → Root | `hello` | `protocol` (1), `os` y sus espacios: id, nombre, tipos, límites, estado y espacio libre. Se vuelve a enviar cuando cambian |
+| PC → Root | `index.delta` | `spaceId`, `epoch`, `cursor`, `full`, `complete` y cambios `upsert`/`delete`. El `ack` confirma `cursor` |
 | Root → PC | `file.available` | `transferId`, `attempt` (id de este intento), `spaceId`, `path`, `size`, `sha256` |
 | PC → Root | `file.stored` | `transferId`, `attempt`, `sha256` y la ruta donde quedó |
 | PC → Root | `file.failed` | `transferId`, `attempt`, `code` y `kind`: `waiting` (no está listo, no gasta intento), `retry` o `permanent`. El `ack` lleva `finished`: `true` si el Root renunció al archivo |
@@ -421,6 +420,77 @@ Límites de esta fase:
   su `.part` ocupa disco ahí.
 - La entrega entre dos computadoras reales por Tailscale todavía no se ha
   probado: los tests la ejecutan con dobles del túnel y del agente.
+
+## Índice y listado de archivos
+
+El Root mantiene el catálogo de todos los archivos del cubículo. La carpeta de
+un Space solo la ve su agente: el agente la recorre sin seguir enlaces
+simbólicos y omite `.cubik-incoming`; ningún otro proceso monta esa carpeta.
+
+| Endpoint | Responsabilidad |
+| --- | --- |
+| `GET /files?spaceId=<id>&page=1&pageSize=100` | Lista paginada desde el índice del Root. `spaceId` es opcional y `pageSize` admite de 1 a 200 |
+| `GET /files/storages` | Lista los Spaces del Root y los anunciados por sus miembros, con el nombre de la computadora, límites, estado y espacio libre |
+| `GET /files/revision` | Revisión barata del índice y de los estados; un miembro la compara para emitir `files.changed` sin descargar la lista |
+
+Cada archivo lleva `state`: `live` cuando su computadora tiene el canal de
+control conectado y el Space está listo; `cached`, `preview` o `unavailable`
+en los demás caminos. En esta fase todavía no hay caché ni vistas previas, así
+que solo aparecen `live` y `unavailable`.
+
+En una computadora miembro, esos mismos endpoints se leen de su Root a través
+del vínculo guardado, igual que `GET /spaces/root`. Las rutas solo aceptan una
+llamada local o un dispositivo registrado del cubículo. Un equipo desconocido
+recibe `device_not_registered` (403); un acceso remoto al proxy de un miembro
+recibe `local_only` (403). Una consulta inválida recibe `query_invalid` (400).
+
+La sincronización usa `index.delta` por el canal `/control`. Cada Space tiene
+un `epoch` y un `cursor` creciente. El miembro conserva el cambio pendiente
+antes de enviarlo y solo avanza cuando el Root confirma ese cursor; al
+reconectar lo repite. El Root aplica una repetición sin crear otra versión,
+rechaza un salto con `index_gap` y exige un estado completo para un epoch nuevo
+con `index_full_required`; mientras un manifiesto completo sigue llegando, un
+cambio normal recibe `index_full_in_progress`. Ante cualquiera de esos tres
+códigos el miembro descarta lo pendiente y empieza un manifiesto completo con
+un `epoch` nuevo, que también reemplaza un reescaneo anterior a medias. Los
+índices grandes se dividen en mensajes de menos de 128 KB; `complete` marca el
+último y una reconexión continúa en el primer cursor no confirmado. El Root
+limita cada Space a 500.000 archivos (`index_limit_exceeded`); el miembro no
+reintenta ese índice hasta el siguiente reescaneo completo. Cada minuto se
+buscan cambios y cada 15 minutos se manda un reescaneo completo, que corrige archivos borrados, renombrados o
+cambiados fuera de Cubik. El Root recorre sus propios Spaces por sus agentes y
+usa el mismo camino.
+
+Cuando el índice o la conectividad cambian se incrementa la revisión y se
+publica `files.changed`; la pantalla Archivos vuelve a leer los endpoints con
+`useLive`. Al confirmar `file.stored`, la entrega añade el archivo al índice y
+libera su reserva dentro de la misma transacción, de modo que la cuota nunca
+pierde esos bytes. El delta posterior actualiza esa misma entrada.
+
+Límites de esta fase:
+
+- El cambio se detecta por ruta, tamaño y fecha de modificación. Un programa
+  que cambie bytes conservando esos tres valores no se descubre hasta que
+  exista el hash de lectura de la fase 4.
+- Los cursores locales y confirmados viven en archivos JSON durables junto a
+  la identidad; las filas de archivos, versiones y ubicaciones usan el
+  esquema SQLite existente. No hizo falta una migración.
+- La conectividad real y la reanudación entre dos computadoras por Tailscale
+  siguen pendientes de una prueba con dos equipos físicos.
+- El agente hace un recorrido completo de cada Space cada minuto y mantiene la
+  lista del recorrido en memoria. Cientos de miles de archivos hacen ese paso
+  lento, aunque los deltas del canal viajen por partes.
+- La pantalla Archivos pide todas las páginas y renderiza todas las filas; no
+  virtualiza listas muy grandes todavía.
+- Las filas de un Space eliminado o de un dispositivo revocado se ocultan del
+  listado, pero no se borran de SQLite.
+- Si una carpeta cambia por un enlace durante el recorrido, la carrera queda
+  confinada al contenedor del Space, que solo monta esa carpeta, igual que en
+  la fase 2.
+- Si un escaneo alcanza a indexar una entrega antes de su `file.stored`, la
+  reserva y el índice cuentan esos bytes dos veces durante ese breve intervalo.
+  Es conservador: puede rechazar momentáneamente una subida, nunca admitirla
+  por encima de la cuota.
 
 ## Respaldo en la nube
 

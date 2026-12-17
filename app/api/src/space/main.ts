@@ -11,6 +11,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 
 import { createAgentHandler } from './agent';
+import { scanSpace } from './index';
 import { IncomingFiles, PARTIAL_MAX_AGE_MS } from './incoming';
 import { becomeOwnerOf } from './owner';
 
@@ -110,7 +111,12 @@ async function main(): Promise<void> {
 
   const incoming = new IncomingFiles(MOUNT);
   const server = createServer(
-    createAgentHandler({ token, incoming, readUsage }),
+    createAgentHandler({
+      token,
+      incoming,
+      readUsage,
+      readIndex: () => scanSpace(MOUNT),
+    }),
   );
   const sweep = () =>
     void incoming.sweep(PARTIAL_MAX_AGE_MS).then(

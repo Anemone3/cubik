@@ -46,6 +46,12 @@ export class DeviceException extends HttpException {
  */
 @Injectable()
 export class DevicesService {
+  private readonly removedListeners = new Set<(deviceId: string) => void>();
+
+  onRemoved(listener: (deviceId: string) => void): void {
+    this.removedListeners.add(listener);
+  }
+
   constructor(
     @InjectDrizzle() private readonly database: Database,
     private readonly setupService: SetupService,
@@ -153,6 +159,8 @@ export class DevicesService {
       .run();
 
     if (result.changes === 0) throw new DeviceException('device_not_found');
+
+    for (const listener of this.removedListeners) listener(id);
   }
 
   private async readTailnet(): Promise<Tailnet> {

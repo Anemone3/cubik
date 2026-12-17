@@ -11,5 +11,6 @@ import { EventsWatcher } from './events.watcher';
 @Module({
   imports: [SystemModule, SetupModule, SpacesModule, DevicesModule],
   providers: [EventsService, EventsGateway, EventsWatcher],
+  exports: [EventsService],
 })
 export class EventsModule {}

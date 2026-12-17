@@ -3,6 +3,7 @@ import { HttpAdapterHost } from '@nestjs/core';
 
 import { DatabaseModule } from '../../db/database.module';
 import { DeliveriesModule } from '../deliveries/deliveries.module';
+import { FilesModule } from '../files/files.module';
 import { NetworkModule } from '../network/network.module';
 import { SetupModule } from '../setup/setup.module';
 import { SpacesModule } from '../spaces/spaces.module';
@@ -31,6 +32,7 @@ const PIECE_CONTENT_TYPE = 'application/offset+octet-stream';
     SetupModule,
     SpacesModule,
     DeliveriesModule,
+    FilesModule,
   ],
   controllers: [UploadsController],
   providers: [UploadsService],

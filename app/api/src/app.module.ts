@@ -7,6 +7,7 @@ import { ControlModule } from './modules/control/control.module';
 import { DeliveriesModule } from './modules/deliveries/deliveries.module';
 import { DevicesModule } from './modules/devices/devices.module';
 import { EventsModule } from './modules/events/events.module';
+import { FilesModule } from './modules/files/files.module';
 import { IdentityModule } from './modules/identity/identity.module';
 import { PairingModule } from './modules/pairing/pairing.module';
 import { SettingsModule } from './modules/settings/settings.module';
@@ -27,6 +28,7 @@ import { UploadsModule } from './modules/uploads/uploads.module';
     DevicesModule,
     PairingModule,
     EventsModule,
+    FilesModule,
     CloudModule,
     UploadsModule,
     DeliveriesModule,

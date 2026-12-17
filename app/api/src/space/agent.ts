@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import type { IncomingFiles } from './incoming';
+import type { IndexedFile } from '../modules/control/control.protocol';
 import { routeIncoming } from './incoming-routes';
 
 /** What the agent of a Space needs to answer. */
@@ -10,6 +11,7 @@ export interface AgentOptions {
   token: string;
   incoming: IncomingFiles;
   readUsage: () => Promise<unknown>;
+  readIndex: () => Promise<IndexedFile[]>;
 }
 
 /**
@@ -38,6 +40,7 @@ export function createAgentHandler({
   token,
   incoming,
   readUsage,
+  readIndex,
 }: AgentOptions): (request: IncomingMessage, response: ServerResponse) => void {
   return (request, response) => {
     const send = (status: number, body: unknown) => {
@@ -64,6 +67,12 @@ export function createAgentHandler({
       return void readUsage().then(
         (current) => send(200, current),
         () => send(500, { code: 'usage', error: 'usage' }),
+      );
+    }
+    if (request.url === '/index') {
+      return void readIndex().then(
+        (files) => send(200, { files }),
+        () => send(500, { code: 'index', error: 'index' }),
       );
     }
 

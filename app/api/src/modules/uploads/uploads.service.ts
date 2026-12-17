@@ -35,6 +35,7 @@ import {
 import type { AnnouncedSpace } from '../deliveries/deliveries.schema';
 import { enqueueDelivery } from '../deliveries/delivery-jobs';
 import { MemberSpacesStore } from '../deliveries/member-spaces.store';
+import { FilesService } from '../files/files.service';
 import { ROOT_DEVICE_KIND } from '../devices/devices.schema';
 import type { Caller } from '../network/caller.service';
 import { SetupService } from '../setup/setup.service';
@@ -125,6 +126,7 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
     private readonly spacesService: SpacesService,
     /** The Spaces of the other computers. Without it, only the Root's own. */
     private readonly memberSpaces?: MemberSpacesStore,
+    private readonly files?: FilesService,
   ) {
     this.uploadsDir = join(paths.storageRoot, 'uploads');
     this.mailboxDir = join(paths.storageRoot, 'mailbox');
@@ -300,7 +302,9 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
           .get()?.bytes ?? 0,
       );
 
-      if (space.maxBytes !== null && held + size > space.maxBytes) {
+      const indexed = this.files?.indexedBytes(locationId) ?? 0;
+
+      if (space.maxBytes !== null && indexed + held + size > space.maxBytes) {
         throw refuse(507, 'quota_exceeded');
       }
       if (space.availableBytes !== null && held + size > space.availableBytes) {

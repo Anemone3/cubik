@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import type { FileKind } from '@/features/spaces'
+import { useLive } from '@/shared/composables/useLive'
 import { formatBytes } from '@/shared/lib/format'
 import AsyncSection from '@/shared/ui/AsyncSection.vue'
 import Button from '@/shared/ui/Button.vue'
@@ -16,13 +17,12 @@ import FileSortControls from '../components/FileSortControls.vue'
 import FileTable from '../components/FileTable.vue'
 import FileToolbar from '../components/FileToolbar.vue'
 import StorageUsageBar from '../components/StorageUsageBar.vue'
-import { IS_SAMPLE_DATA } from '../files.api'
 import { filterFiles, sortFiles, summarize, type FileSort } from '../files.models'
 import { useFilesStore } from '../files.store'
 
 const store = useFilesStore()
 
-onMounted(store.load)
+useLive(store.load, ['files.changed'])
 
 const SORT_OPTIONS: { value: FileSort; label: string }[] = [
   { value: 'modified', label: 'Modificado' },
@@ -91,11 +91,6 @@ const usedLabel = computed(() =>
 <template>
   <div class="mx-auto flex max-w-5xl flex-col gap-8">
     <PageHeader title="Archivos" subtitle="Lo que guarda el cubículo, por tipo y por espacio.">
-      <template v-if="IS_SAMPLE_DATA" #status>
-        <span class="rounded-full border border-line px-3 py-1 text-label-md text-fg-muted">
-          Datos de ejemplo
-        </span>
-      </template>
       <template #actions>
         <!-- Shown so the screen is complete. It waits for the backend. -->
         <Button disabled title="Subir archivos todavía no está disponible">
@@ -104,11 +99,6 @@ const usedLabel = computed(() =>
         </Button>
       </template>
     </PageHeader>
-
-    <p v-if="IS_SAMPLE_DATA" class="rounded-md bg-surface px-4 py-3 text-body-md text-fg-muted">
-      Estos archivos y espacios son de ejemplo. El Root todavía no lista archivos, así que nada de
-      lo que ves aquí está guardado.
-    </p>
 
     <AsyncSection :resource="store.library" :retry="store.load">
       <template #default>

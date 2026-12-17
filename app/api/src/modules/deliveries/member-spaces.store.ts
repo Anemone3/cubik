@@ -54,6 +54,14 @@ export class MemberSpacesStore {
     }
   }
 
+  /** Every Space each member last announced. */
+  all(): MemberSpace[] {
+    return Object.entries(this.content.devices).flatMap(
+      ([deviceId, announcement]) =>
+        announcement.spaces.map((space) => ({ deviceId, space })),
+    );
+  }
+
   /** Every computer's Space with this id. More than one is a clash of ids. */
   find(spaceId: string): MemberSpace[] {
     return Object.entries(this.content.devices).flatMap(

@@ -41,6 +41,14 @@ const ControlClient = await load(
   'modules/control/control.client.js',
   'ControlClient',
 );
+const FilesService = await load(
+  'modules/files/files.service.js',
+  'FilesService',
+);
+const DevicesService = await load(
+  'modules/devices/devices.service.js',
+  'DevicesService',
+);
 const SpaceException = await load(
   'modules/spaces/spaces.service.js',
   'SpaceException',
@@ -48,6 +56,7 @@ const SpaceException = await load(
 const IncomingFiles = await load('space/incoming.js', 'IncomingFiles');
 const INCOMING_FOLDER = await load('space/incoming.js', 'INCOMING_FOLDER');
 const createAgentHandler = await load('space/agent.js', 'createAgentHandler');
+const scanSpace = await load('space/index.js', 'scanSpace');
 
 const OWNER_ID = 'owner-1';
 const MEMBER_ID = '6f1d2c1e-1b7a-4c47-9d0e-6a1f4f7c2b10';
@@ -87,6 +96,7 @@ async function createAgent(base, name) {
       token: TOKEN,
       incoming,
       readUsage: async () => ({ entries: 0, totalBytes: 1, availableBytes: 1 }),
+      readIndex: () => scanSpace(folder),
     }),
   );
 
@@ -131,11 +141,13 @@ async function createCubicle({ heartbeatMs = 30_000 } = {}) {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'cubik-control-')));
   const storageRoot = join(base, 'storage');
   const dataDir = join(base, 'data');
+  const memberDataDir = join(base, 'member-data');
 
   for (const name of ['uploads', 'mailbox']) {
     mkdirSync(join(storageRoot, name), { recursive: true });
   }
   mkdirSync(dataDir);
+  mkdirSync(memberDataDir);
 
   const database = createDatabase({
     databasePath: join(base, 'root.sqlite'),
@@ -208,20 +220,61 @@ async function createCubicle({ heartbeatMs = 30_000 } = {}) {
       return cubicle.rootAgentOverride ?? rootAgent.agent;
     },
   };
-  const uploads = new UploadsService(
-    database,
-    { storageRoot },
-    { getOwnerId: () => OWNER_ID },
-    rootSpaces,
-    memberSpaces,
-  );
+  const memberSpaceService = {
+    list: async () => [spaceOf(MEMBER_SPACE, 'Música')],
+    getAgent: async (id) => {
+      if (id !== MEMBER_SPACE) {
+        throw new SpaceException('space_not_found');
+      }
+      return memberAgent.agent;
+    },
+  };
+  const setup = {
+    getOwnerId: () => OWNER_ID,
+    getState: () => ({ role: 'root', configuration: 'ready' }),
+  };
   const deliveries = new DeliveriesService(
     database,
     { storageRoot },
     rootSpaces,
   );
+  const fileEvents = [];
+  const deviceRegistry = new DevicesService(database, setup, {});
+  const files = new FilesService(
+    database,
+    { dataDir },
+    setup,
+    rootSpaces,
+    memberSpaces,
+    { publish: (event) => fileEvents.push(event) },
+    deliveries,
+  );
+  const memberFiles = new FilesService(
+    database,
+    { dataDir: memberDataDir },
+    { getOwnerId: () => null, getState: () => ({ role: 'member' }) },
+    memberSpaceService,
+    memberSpaces,
+    { publish: () => undefined },
+    deliveries,
+  );
+  const uploads = new UploadsService(
+    database,
+    { storageRoot },
+    setup,
+    rootSpaces,
+    memberSpaces,
+    files,
+  );
   const callerService = { resolve: async () => cubicle.caller };
-  const hub = new ControlHub(database, callerService, deliveries, memberSpaces);
+  const hub = new ControlHub(
+    database,
+    callerService,
+    deliveries,
+    memberSpaces,
+    files,
+    deviceRegistry,
+  );
 
   hub.heartbeatMs = heartbeatMs;
   hub.onModuleInit();
@@ -311,7 +364,12 @@ async function createCubicle({ heartbeatMs = 30_000 } = {}) {
     rootSpaces,
     uploads,
     deliveries,
+    files,
+    fileEvents,
     hub,
+    revoke(deviceId) {
+      deviceRegistry.remove(deviceId);
+    },
     port,
     apiUrl,
     /** The member computer's Cubik: a new one is the computer turned on. */
@@ -343,15 +401,7 @@ async function createCubicle({ heartbeatMs = 30_000 } = {}) {
               socket.once('error', reject);
             }),
         },
-        {
-          list: async () => [spaceOf(MEMBER_SPACE, 'Música')],
-          getAgent: async (id) => {
-            if (id !== MEMBER_SPACE) {
-              throw new SpaceException('space_not_found');
-            }
-            return memberAgent.agent;
-          },
-        },
+        memberSpaceService,
         {
           get: (name) => {
             if (name === 'CUBIK_HOST_OS') return 'linux';
@@ -359,6 +409,7 @@ async function createCubicle({ heartbeatMs = 30_000 } = {}) {
             throw new Error(`Unexpected configuration key: ${name}`);
           },
         },
+        memberFiles,
       );
 
       client.baseRetryMs = 10;
@@ -416,6 +467,8 @@ async function createCubicle({ heartbeatMs = 30_000 } = {}) {
     async stop() {
       for (const client of cubicle.clients) client.onModuleDestroy();
       hub.onModuleDestroy();
+      files.onModuleDestroy();
+      memberFiles.onModuleDestroy();
       deliveries.onModuleDestroy();
       uploads.onModuleDestroy();
       cubicle.uploads.onModuleDestroy();
@@ -524,6 +577,17 @@ test('Un archivo subido con la PC destino apagada se entrega al encenderla', asy
 
     assert.deepEqual(cubicle.memberAgent.files(), ['Viaje.mp4']);
     assert.equal(sha256(cubicle.memberAgent.read('Viaje.mp4')), sha256(file));
+
+    const indexed = await cubicle.files.list(
+      { via: 'local' },
+      { spaceId: MEMBER_SPACE, page: 1, pageSize: 100 },
+    );
+
+    assert.deepEqual(
+      indexed.items.map((entry) => entry.name),
+      ['Viaje.mp4'],
+    );
+    assert.equal(indexed.items[0].state, 'live');
     // Taken out of the mailbox, its room let go, its job done.
     assert.deepEqual(cubicle.mailbox(), []);
     assert.equal(cubicle.transfer(transferId).staging_object_key, null);
@@ -666,6 +730,18 @@ test('Un espacio del Root detenido se espera sin gastar intentos, y se entrega a
     assert.equal(cubicle.delivered(transferId), true);
     assert.deepEqual(cubicle.rootAgent.files(), ['Foto.jpg']);
     assert.equal(sha256(cubicle.rootAgent.read('Foto.jpg')), sha256(file));
+
+    await cubicle.files.syncRoot();
+    const indexed = await cubicle.files.list(
+      { via: 'local' },
+      { spaceId: ROOT_SPACE, page: 1, pageSize: 100 },
+    );
+
+    assert.deepEqual(
+      indexed.items.map((entry) => entry.name),
+      ['Foto.jpg'],
+    );
+    assert.equal(indexed.items[0].state, 'live');
     assert.deepEqual(cubicle.mailbox(), []);
     assert.equal(cubicle.job(transferId).attempt_count, 1);
   } finally {
@@ -882,6 +958,138 @@ test('Solo un equipo del cubículo abre el canal, y primero dice hola', async ()
   }
 });
 
+test('Revocar un equipo cierra su canal y un canal viejo no acepta mensajes', async () => {
+  {
+    const cubicle = await createCubicle();
+    try {
+      const member = await openRaw(cubicle);
+      await member.answer(member.send('hello', hello([announced()])));
+      cubicle.revoke(MEMBER_ID);
+      assert.deepEqual(await member.closed, {
+        code: 1008,
+        reason: 'device_revoked',
+      });
+      assert.equal(cubicle.hub.isConnected(MEMBER_ID), false);
+    } finally {
+      await cubicle.stop();
+    }
+  }
+
+  for (const [type, data] of [
+    ['index.delta', {}],
+    ['file.stored', {}],
+    ['file.failed', {}],
+  ]) {
+    const cubicle = await createCubicle();
+    try {
+      const member = await openRaw(cubicle);
+      await member.answer(member.send('hello', hello([announced()])));
+      cubicle.run(
+        'update devices set revoked_at = ? where id = ?',
+        Date.now(),
+        MEMBER_ID,
+      );
+      member.send(type, data);
+      assert.deepEqual(await member.closed, {
+        code: 1008,
+        reason: 'device_revoked',
+      });
+    } finally {
+      await cubicle.stop();
+    }
+  }
+});
+
+test('Desconectar un equipo publica files.changed para actualizar sus estados', async () => {
+  const cubicle = await createCubicle();
+
+  try {
+    const member = await openRaw(cubicle);
+    await member.answer(member.send('hello', hello([announced()])));
+    cubicle.fileEvents.length = 0;
+    member.socket.close();
+    await member.closed;
+    await waitFor(
+      () => cubicle.fileEvents.some((event) => event.type === 'files.changed'),
+      'files.changed after disconnect',
+    );
+  } finally {
+    await cubicle.stop();
+  }
+});
+
+test('Un delta del índice se reanuda tras reconectar sin perder ni duplicar archivos', async () => {
+  const cubicle = await createCubicle();
+  const epoch = randomUUID();
+  const firstDelta = {
+    spaceId: MEMBER_SPACE,
+    epoch,
+    cursor: 1,
+    full: true,
+    changes: [
+      {
+        kind: 'upsert',
+        file: { path: 'Uno.txt', sizeBytes: 10, modifiedAt: 100 },
+      },
+    ],
+  };
+
+  try {
+    const first = await openRaw(cubicle);
+
+    await first.answer(first.send('hello', hello([announced()])));
+    assert.deepEqual(
+      (await first.answer(first.send('index.delta', firstDelta))).data,
+      { cursor: 1 },
+    );
+    first.socket.close();
+    await first.closed;
+
+    const second = await openRaw(cubicle);
+
+    await second.answer(second.send('hello', hello([announced()])));
+    assert.deepEqual(
+      (await second.answer(second.send('index.delta', firstDelta))).data,
+      { cursor: 1 },
+    );
+    assert.deepEqual(
+      (
+        await second.answer(
+          second.send('index.delta', {
+            ...firstDelta,
+            cursor: 2,
+            full: false,
+            changes: [
+              {
+                kind: 'upsert',
+                file: { path: 'Dos.txt', sizeBytes: 20, modifiedAt: 200 },
+              },
+            ],
+          }),
+        )
+      ).data,
+      { cursor: 2 },
+    );
+
+    const listed = await cubicle.files.list(
+      { via: 'local' },
+      { spaceId: MEMBER_SPACE, page: 1, pageSize: 100 },
+    );
+
+    assert.deepEqual(listed.items.map((file) => file.name).sort(), [
+      'Dos.txt',
+      'Uno.txt',
+    ]);
+    assert.equal(
+      cubicle.one('select count(*) as total from file_versions').total,
+      2,
+    );
+    second.socket.close();
+  } finally {
+    await cubicle.stop();
+  }
+});
+
 test('El archivo del buzón solo lo baja su destino, por rangos válidos', async () => {
   const cubicle = await createCubicle();
   const file = randomBytes(20_000);
@@ -946,6 +1154,7 @@ test('Sin latido el Root suelta al equipo sin gastar el intento, y el equipo vue
     const silent = await openRaw(cubicle);
 
     await silent.answer(silent.send('hello', hello([announced()])));
+    cubicle.fileEvents.length = 0;
 
     const transferId = await cubicle.upload(file);
 
@@ -980,6 +1189,9 @@ test('Sin latido el Root suelta al equipo sin gastar el intento, y el equipo vue
 
     // It answers no ping: two beats later it is let go.
     assert.equal((await silent.closed).code, 1006);
+    assert.ok(
+      cubicle.fileEvents.some((event) => event.type === 'files.changed'),
+    );
     await waitFor(
       () => cubicle.job(transferId).lease_owner === null,
       'the lease to go',
@@ -1110,6 +1322,67 @@ test('La subida a un espacio de otro equipo se decide con lo que ese equipo anun
       status: 404,
       code: 'space_not_found',
     });
+  } finally {
+    await cubicle.stop();
+  }
+});
+
+test('Una entrega conserva su cuota al pasar de reserva a índice', async () => {
+  const cubicle = await createCubicle();
+  const file = randomBytes(80);
+
+  try {
+    await cubicle.memberSpaces.replace(MEMBER_ID, [
+      announced(MEMBER_SPACE, { maxBytes: 100 }),
+    ]);
+    const transferId = await cubicle.upload(file);
+
+    await cubicle.deliveries.complete(MEMBER_ID, {
+      transferId,
+      sha256: sha256(file),
+      path: 'Viaje.mp4',
+    });
+
+    const response = await fetch(`${cubicle.apiUrl}/uploads`, {
+      method: 'POST',
+      headers: {
+        ...TUS,
+        'Upload-Length': '30',
+        'Upload-Metadata': metadata({
+          spaceId: MEMBER_SPACE,
+          filename: 'otro.bin',
+        }),
+      },
+    });
+
+    assert.equal(response.status, 507);
+    assert.equal((await response.json()).code, 'quota_exceeded');
+    const locationId = cubicle.transfer(transferId).destination_location_id;
+    assert.equal(cubicle.files.indexedBytes(locationId), 80);
+    await cubicle.files.applyDelta(MEMBER_ID, {
+      spaceId: MEMBER_SPACE,
+      epoch: randomUUID(),
+      cursor: 1,
+      full: true,
+      changes: [
+        {
+          kind: 'upsert',
+          file: { path: 'Viaje.mp4', sizeBytes: 80, modifiedAt: Date.now() },
+        },
+      ],
+    });
+    assert.equal(
+      cubicle.one(
+        'select count(*) as total from files where deleted_at is null',
+      ).total,
+      1,
+    );
+    assert.ok(
+      cubicle.one(
+        'select released_at from storage_reservations where transfer_id = ?',
+        transferId,
+      ).released_at,
+    );
   } finally {
     await cubicle.stop();
   }

@@ -27,6 +27,7 @@ import {
   type SpaceAgent,
 } from '../deliveries/space-agent.client';
 import { TailscaleService } from '../network/tailscale/tailscale.service';
+import { FilesService } from '../files/files.service';
 import { RootLinkStore } from '../setup/root-link.store';
 import { SpaceException, SpacesService } from '../spaces/spaces.service';
 import {
@@ -35,6 +36,7 @@ import {
   ControlPeer,
   fileFailedAckSchema,
   HEARTBEAT_MS,
+  indexDeltaAckSchema,
   MAX_MESSAGE_BYTES,
   type Hello,
 } from './control.protocol';
@@ -93,6 +95,7 @@ export class ControlClient implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly tailscaleService: TailscaleService,
     private readonly spacesService: SpacesService,
     private readonly config: InitializerConfigService,
+    private readonly files?: FilesService,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -252,12 +255,20 @@ export class ControlClient implements OnApplicationBootstrap, OnModuleDestroy {
       spaces.map(({ availableBytes: _free, ...space }) => space),
     );
 
-    if (!first && summary === this.announced) return true;
+    if (!first && summary === this.announced) {
+      await this.syncIndex(peer).catch((error: unknown) =>
+        this.logger.warn(`Index sync: ${errorText(error)}`),
+      );
+      return true;
+    }
 
     try {
       await peer.request('hello', hello);
       this.announced = summary;
       this.failures = 0;
+      await this.syncIndex(peer).catch((error: unknown) =>
+        this.logger.warn(`Index sync: ${errorText(error)}`),
+      );
       return true;
     } catch (error) {
       const code = error instanceof ControlError ? error.code : 'failed';
@@ -266,6 +277,19 @@ export class ControlClient implements OnApplicationBootstrap, OnModuleDestroy {
       peer.close(1000, 'hello');
       return false;
     }
+  }
+
+  private async syncIndex(peer: ControlPeer): Promise<void> {
+    if (!this.files) return;
+
+    await this.files.syncLocal(async (delta) => {
+      const answer = indexDeltaAckSchema.safeParse(
+        await peer.request('index.delta', delta),
+      );
+
+      if (!answer.success) throw new ControlError('message_invalid');
+      return answer.data;
+    });
   }
 
   private handle({
@@ -334,6 +358,10 @@ export class ControlClient implements OnApplicationBootstrap, OnModuleDestroy {
         ...report.data,
       })
       .catch(() => null);
+
+    if (peer && report.type === 'file.stored') {
+      await this.syncIndex(peer).catch(() => undefined);
+    }
 
     // The Root gave up on it: what arrived would stay in the folder for good.
     if (

@@ -13,7 +13,7 @@ export type StateEvent =
   | { type: 'root.link'; data: RootLinkStatus };
 
 export type ChangedResource =
-  'system' | 'setup' | 'spaces' | 'root-spaces' | 'devices';
+  'system' | 'setup' | 'spaces' | 'root-spaces' | 'devices' | 'files';
 
 /**
  * A notice that something is no longer what it was. It carries no data on

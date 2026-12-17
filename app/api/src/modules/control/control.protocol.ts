@@ -222,3 +222,61 @@ export class ControlPeer {
     this.pending.clear();
   }
 }
+
+const INDEX_PATH_MAX_BYTES = 255;
+// eslint-disable-next-line no-control-regex
+const INDEX_PATH_CONTROL = /[\u0000-\u001f\u007f]/;
+
+export function isIndexPath(path: string): boolean {
+  return (
+    path.length > 0 &&
+    !path.startsWith('/') &&
+    !path.includes('\\') &&
+    !INDEX_PATH_CONTROL.test(path) &&
+    path
+      .split('/')
+      .every(
+        (part) =>
+          part !== '' &&
+          part !== '.' &&
+          part !== '..' &&
+          part !== '.cubik-incoming' &&
+          Buffer.byteLength(part) <= INDEX_PATH_MAX_BYTES,
+      )
+  );
+}
+
+export const indexPathSchema = z.string().max(4096).refine(isIndexPath);
+
+/** One regular file as a Space agent sees it. */
+export const indexedFileSchema = z.object({
+  path: indexPathSchema,
+  sizeBytes: z.number().int().nonnegative(),
+  modifiedAt: z.number().int().nonnegative(),
+});
+
+export type IndexedFile = z.infer<typeof indexedFileSchema>;
+
+export const indexChangeSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('upsert'), file: indexedFileSchema }),
+  z.object({ kind: z.literal('delete'), path: indexPathSchema }),
+]);
+
+export type IndexChange = z.infer<typeof indexChangeSchema>;
+
+/** PC → Root: one durable, ordered change set for one Space. */
+export const indexDeltaSchema = z.object({
+  spaceId: z.string().regex(/^[a-f0-9]{12}$/),
+  epoch: z.uuid(),
+  cursor: z.number().int().positive(),
+  full: z.boolean(),
+  complete: z.boolean().default(true),
+  changes: z.array(indexChangeSchema).max(50_000),
+});
+
+export type IndexDelta = z.infer<typeof indexDeltaSchema>;
+
+/** Root → PC: the last cursor durably applied for this Space. */
+export const indexDeltaAckSchema = z.object({
+  cursor: z.number().int().nonnegative(),
+});

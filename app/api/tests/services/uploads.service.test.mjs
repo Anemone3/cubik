@@ -73,6 +73,7 @@ async function createRoot() {
       usage: null,
     },
     ownerId: OWNER_ID,
+    indexedBytes: 0,
     caller: { via: 'local' },
     one: (query, ...values) => sqlite.prepare(query).get(...values),
     files: (name) => readdirSync(join(storageRoot, name)),
@@ -82,6 +83,8 @@ async function createRoot() {
     { storageRoot },
     { getOwnerId: () => root.ownerId },
     { list: async () => [root.space] },
+    undefined,
+    { indexedBytes: () => root.indexedBytes },
   );
   const server = createServer((request, response) => {
     void uploads.handle(request, response, root.caller);
@@ -383,6 +386,27 @@ test('Dos subidas a la vez no superan la cuota, y lo que se suelta vuelve a cabe
       ).total,
       0,
     );
+  } finally {
+    await root.stop();
+  }
+});
+
+test('La cuota cuenta lo indexado además de lo reservado y el buzón', async () => {
+  const root = await createRoot();
+
+  try {
+    root.space = { ...root.space, maxBytes: 1000 };
+    root.indexedBytes = 700;
+
+    assert.equal(
+      (await root.create(300, { filename: 'cabe.bin' })).status,
+      201,
+    );
+    assert.deepEqual(await root.create(1, { filename: 'no-cabe.bin' }), {
+      status: 507,
+      code: 'quota_exceeded',
+      url: null,
+    });
   } finally {
     await root.stop();
   }

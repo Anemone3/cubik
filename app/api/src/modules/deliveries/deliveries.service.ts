@@ -59,6 +59,21 @@ import {
   type SpaceAgent,
 } from './space-agent.client';
 
+export interface DeliveryIndex {
+  recordDelivered(
+    transaction: Pick<Database, 'select' | 'insert' | 'update'>,
+    file: {
+      deviceId: string;
+      locationId: string;
+      path: string;
+      sizeBytes: number;
+      sha256: string;
+      now: number;
+    },
+  ): boolean;
+  deliveryIndexed(): void;
+}
+
 const MINUTE_MS = 60_000;
 const OBJECT_KEY = /^[a-z0-9_-]+$/;
 const RANGE = /^bytes=(\d{1,16})-(\d{0,16})$/;
@@ -125,7 +140,9 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
    */
   private readonly processId = randomUUID();
   private readonly inFlight = new Set<Promise<void>>();
+  private readonly deliveredListeners = new Set<(deviceId: string) => void>();
   private remote: RemoteDestinations | null = null;
+  private deliveryIndex: DeliveryIndex | null = null;
   private timer: NodeJS.Timeout | undefined;
   private ticking: Promise<void> | null = null;
 
@@ -162,6 +179,10 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
     this.timer.unref();
   }
 
+  onDelivered(listener: (deviceId: string) => void): void {
+    this.deliveredListeners.add(listener);
+  }
+
   onModuleDestroy(): void {
     clearInterval(this.timer);
   }
@@ -169,6 +190,10 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
   /** The control channel, once it is up. */
   attachRemote(remote: RemoteDestinations): void {
     this.remote = remote;
+  }
+
+  attachIndex(index: DeliveryIndex): void {
+    this.deliveryIndex = index;
   }
 
   /** Resolves when nothing that was started is still running. For tests. */
@@ -316,7 +341,9 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
     const transfer = this.database
       .select({
         destinationDeviceId: transfers.destinationDeviceId,
+        destinationLocationId: transfers.destinationLocationId,
         destinationRelativePath: transfers.destinationRelativePath,
+        expectedSizeBytes: transfers.expectedSizeBytes,
         checksum: transfers.checksum,
         stagingObjectKey: transfers.stagingObjectKey,
         stagedAt: transfers.stagedAt,
@@ -354,7 +381,24 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
       ? stored.path
       : transfer.destinationRelativePath;
 
+    let indexed = false;
+
     this.database.transaction((transaction) => {
+      if (
+        this.deliveryIndex &&
+        transfer.expectedSizeBytes !== null &&
+        transfer.checksum
+      ) {
+        indexed = this.deliveryIndex.recordDelivered(transaction, {
+          deviceId,
+          locationId: transfer.destinationLocationId,
+          path,
+          sizeBytes: transfer.expectedSizeBytes,
+          sha256: transfer.checksum,
+          now,
+        });
+      }
+
       transaction
         .update(transfers)
         .set({
@@ -409,7 +453,9 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
+    if (indexed) this.deliveryIndex?.deliveryIndexed();
     this.logger.log(`Transfer ${stored.transferId} delivered`);
+    for (const listener of this.deliveredListeners) listener(deviceId);
   }
 
   /**

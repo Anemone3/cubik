@@ -1,17 +1,26 @@
+import { getJson } from '@/shared/lib/http'
+
 import type { FileEntry, Storage } from './files.models'
-import { SAMPLE_FILES, SAMPLE_STORAGES } from './files.sample'
 
-/**
- * The backend does not list files yet, so these answer with sample data. They
- * already have the shape of the calls they will become: when the Root serves
- * files, only this file changes.
- */
-export const IS_SAMPLE_DATA = true
-
-export function listStorages(): Promise<Storage[]> {
-  return Promise.resolve(SAMPLE_STORAGES)
+interface FilePage {
+  items: FileEntry[]
+  page: number
+  pageSize: number
+  total: number
 }
 
-export function listFiles(): Promise<FileEntry[]> {
-  return Promise.resolve(SAMPLE_FILES)
+export function listStorages(): Promise<Storage[]> {
+  return getJson<Storage[]>('/files/storages')
+}
+
+export async function listFiles(): Promise<FileEntry[]> {
+  const files: FileEntry[] = []
+  const pageSize = 200
+
+  for (let page = 1; ; page++) {
+    const response = await getJson<FilePage>(`/files?page=${page}&pageSize=${pageSize}`)
+
+    files.push(...response.items)
+    if (files.length >= response.total || response.items.length === 0) return files
+  }
 }

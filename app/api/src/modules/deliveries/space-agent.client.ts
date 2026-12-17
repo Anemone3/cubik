@@ -1,6 +1,12 @@
 import { request, type IncomingMessage } from 'node:http';
 import type { Readable } from 'node:stream';
 
+import { z } from 'zod';
+
+import {
+  indexedFileSchema,
+  type IndexedFile,
+} from '../control/control.protocol';
 import { DeliveryError, type FailureKind } from './deliveries.schema';
 
 /** Where a Space's agent answers on this machine, and the secret it asks for. */
@@ -37,6 +43,7 @@ export interface IncomingTarget {
 /** How long a Space may stay silent in the middle of a delivery. */
 const IDLE_MS = 60_000;
 const MAX_ANSWER_BYTES = 16_384;
+const MAX_INDEX_ANSWER_BYTES = 64 * 1024 * 1024;
 
 /**
  * What the Space's answer means for trying again. A Space that refuses where
@@ -77,6 +84,19 @@ export class SpaceAgentClient implements IncomingTarget {
     }
 
     throw new DeliveryError('space_answer_invalid', 'retry');
+  }
+
+  async listIndex(): Promise<IndexedFile[]> {
+    const body = await this.call('GET', '/index', {
+      maxAnswerBytes: MAX_INDEX_ANSWER_BYTES,
+    });
+    const parsed = z.array(indexedFileSchema).safeParse(body.files);
+
+    if (!parsed.success) {
+      throw new DeliveryError('space_answer_invalid', 'retry');
+    }
+
+    return parsed.data;
   }
 
   async append(
@@ -130,10 +150,12 @@ export class SpaceAgentClient implements IncomingTarget {
       headers = {},
       json,
       source,
+      maxAnswerBytes = MAX_ANSWER_BYTES,
     }: {
       headers?: Record<string, string>;
       json?: unknown;
       source?: Readable;
+      maxAnswerBytes?: number;
     } = {},
   ): Promise<Record<string, unknown>> {
     const payload = json === undefined ? undefined : JSON.stringify(json);
@@ -161,7 +183,7 @@ export class SpaceAgentClient implements IncomingTarget {
         outgoing.destroy(new Error('The Space went quiet')),
       );
       outgoing.once('response', (response) => {
-        void readAnswer(response).then(
+        void readAnswer(response, maxAnswerBytes).then(
           (body) => {
             // An early refusal: the rest of the file is not wanted.
             if (response.statusCode !== 200 && source) {
@@ -205,12 +227,13 @@ export class SpaceAgentClient implements IncomingTarget {
 
 async function readAnswer(
   response: IncomingMessage,
+  maxBytes: number = MAX_ANSWER_BYTES,
 ): Promise<Record<string, unknown>> {
   let text = '';
 
   for await (const chunk of response) {
     text += String(chunk);
-    if (text.length > MAX_ANSWER_BYTES) throw new Error('Answer too large');
+    if (text.length > maxBytes) throw new Error('Answer too large');
   }
 
   const body: unknown = JSON.parse(text);

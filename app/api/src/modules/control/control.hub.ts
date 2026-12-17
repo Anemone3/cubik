@@ -7,6 +7,8 @@ import {
 import { InjectDrizzle } from '@nestjs/drizzle';
 
 import type { Database } from '../../db/database';
+import { devices as deviceRows } from '../../db/schema';
+import { and, eq, isNull } from 'drizzle-orm';
 import { CallerService, type CallerSource } from '../network/caller.service';
 import {
   DeliveryError,
@@ -17,7 +19,9 @@ import {
   type RemoteDestinations,
 } from '../deliveries/deliveries.service';
 import { deviceOfCaller } from '../deliveries/delivery-jobs';
+import { DevicesService } from '../devices/devices.service';
 import { MemberSpacesStore } from '../deliveries/member-spaces.store';
+import { FilesException, FilesService } from '../files/files.service';
 import {
   CLOSE_POLICY,
   CONTROL_PROTOCOL,
@@ -27,6 +31,7 @@ import {
   fileStoredSchema,
   HEARTBEAT_MS,
   helloSchema,
+  indexDeltaSchema,
   type ControlSocket,
 } from './control.protocol';
 
@@ -82,10 +87,14 @@ export class ControlHub
     private readonly callerService: CallerService,
     private readonly deliveries: DeliveriesService,
     private readonly memberSpaces: MemberSpacesStore,
+    private readonly files?: FilesService,
+    private readonly devices?: DevicesService,
   ) {}
 
   onModuleInit(): void {
     this.deliveries.attachRemote(this);
+    this.files?.attachConnectivity(this);
+    this.devices?.onRemoved((deviceId) => this.revoke(deviceId));
     this.heartbeat = setInterval(() => this.beat(), this.heartbeatMs);
     this.heartbeat.unref();
   }
@@ -204,6 +213,10 @@ export class ControlHub
     session: Session,
     { type, data }: { type: string; data: unknown },
   ): Promise<unknown> {
+    if (!this.isActive(session.deviceId)) {
+      session.peer.close(CLOSE_POLICY, 'device_revoked');
+      throw new ControlError('device_not_registered');
+    }
     if (type === 'hello') return this.hello(session, data);
     if (!session.greeted) throw new ControlError('hello_required');
 
@@ -225,6 +238,21 @@ export class ControlHub
       // Whether the Root gave up on it: then the computer drops its bytes.
       return { finished: this.deliveries.fail(session.deviceId, failed.data) };
     }
+    if (type === 'index.delta') {
+      const delta = indexDeltaSchema.safeParse(data);
+
+      if (!delta.success) throw new ControlError('message_invalid');
+      if (!this.files) throw new ControlError('index_unavailable');
+
+      try {
+        return await this.files.applyDelta(session.deviceId, delta.data);
+      } catch (error) {
+        if (error instanceof FilesException) {
+          throw new ControlError(error.code);
+        }
+        throw error;
+      }
+    }
 
     throw new ControlError('type_unknown');
   }
@@ -242,10 +270,12 @@ export class ControlHub
     }
 
     await this.memberSpaces.replace(session.deviceId, hello.data.spaces);
+    this.files?.storagesChanged();
 
     const first = !session.greeted;
 
     session.greeted = true;
+    this.files?.connectionChanged();
     // After the answer to hello has gone out: offers come after it.
     if (first) {
       setImmediate(() => {
@@ -273,7 +303,29 @@ export class ControlHub
 
     this.sessions.delete(session.deviceId);
     this.deliveries.deviceOffline(session.deviceId);
+    this.files?.connectionChanged();
     this.logger.log(`Computer ${session.deviceId} left the control channel`);
+  }
+
+  private isActive(deviceId: string): boolean {
+    return Boolean(
+      this.database
+        .select({ id: deviceRows.id })
+        .from(deviceRows)
+        .where(and(eq(deviceRows.id, deviceId), isNull(deviceRows.revokedAt)))
+        .get(),
+    );
+  }
+
+  private revoke(deviceId: string): void {
+    const session = this.sessions.get(deviceId);
+
+    this.files?.connectionChanged();
+    if (!session) return;
+
+    this.sessions.delete(deviceId);
+    session.peer.close(CLOSE_POLICY, 'device_revoked');
+    this.deliveries.deviceOffline(deviceId);
   }
 
   /** Lets go of a computer that did not answer the previous ping. */

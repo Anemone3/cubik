@@ -20,6 +20,13 @@ const storageNames = computed(
 
 const date = new Intl.DateTimeFormat('es', { dateStyle: 'medium' })
 
+const STATE_LABEL = {
+  live: 'En vivo',
+  cached: 'En caché',
+  preview: 'Solo vista previa',
+  unavailable: 'No disponible',
+} as const
+
 function toggle(id: string, checked: boolean): void {
   selected.value = checked
     ? [...selected.value, id]
@@ -39,6 +46,7 @@ function toggle(id: string, checked: boolean): void {
           <th scope="col" class="hidden px-3 py-3 font-medium lg:table-cell">Subido</th>
           <th scope="col" class="px-3 py-3 font-medium">Modificado</th>
           <th scope="col" class="hidden px-3 py-3 font-medium md:table-cell">Categoría</th>
+          <th scope="col" class="px-3 py-3 font-medium">Estado</th>
           <th scope="col" class="py-3 pr-4 pl-3 font-medium">Espacio</th>
         </tr>
       </thead>
@@ -86,6 +94,9 @@ function toggle(id: string, checked: boolean): void {
               <span class="size-2 rounded-full" :class="FILE_KINDS[file.kind].fill" />
               {{ FILE_KINDS[file.kind].label }}
             </span>
+          </td>
+          <td class="px-3 py-3 whitespace-nowrap text-fg-muted">
+            {{ STATE_LABEL[file.state] }}
           </td>
           <td class="py-3 pr-4 pl-3 whitespace-nowrap text-fg-muted">
             {{ storageNames.get(file.storageId) ?? '—' }}

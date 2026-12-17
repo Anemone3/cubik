@@ -18,6 +18,8 @@ export interface Storage {
   availableBytes: number | null
 }
 
+export type FileState = 'live' | 'cached' | 'preview' | 'unavailable'
+
 /** A file of the cubicle, as a list shows it. Its content is not part of this. */
 export interface FileEntry {
   id: string
@@ -34,6 +36,7 @@ export interface FileEntry {
   uploadedAt: number
   /** When its content last changed. */
   modifiedAt: number
+  state: FileState
 }
 
 export interface KindUsage {

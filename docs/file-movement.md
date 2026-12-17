@@ -148,10 +148,57 @@ sale del buzón al entregarse. Límites que quedan:
 
 ### Fase 3. Índice y listado
 
-- `index.delta` con cursor y confirmación; reescaneo completo periódico.
-- `GET /files` desde el índice del Root, con el estado de cada archivo: en
-  vivo, en caché, solo vista previa o no disponible.
-- La pantalla Archivos deja los datos de ejemplo.
+**Hecha.** El índice vive en `app/api/src/modules/files/`; el agente que ve la
+carpeta recorre el Space y el README documenta los endpoints y el protocolo.
+
+- `index.delta` lleva `epoch` y un cursor creciente por Space. El cambio
+  pendiente se guarda antes de enviarse, se repite tras reconectar y solo se
+  avanza con el cursor confirmado por el Root. Si el Root perdió el cursor,
+  detecta un salto o conserva un manifiesto anterior a medias, el miembro
+  descarta lo pendiente y reinicia con un `epoch` nuevo y un índice completo.
+  Los índices grandes se parten en mensajes menores de 128 KB y `complete`
+  marca el último. Más de 500.000 archivos reciben `index_limit_exceeded` y
+  esperan al siguiente reescaneo completo.
+- Un reescaneo completo cada 15 minutos reconcilia borrados, renombres y
+  cambios externos. No sigue enlaces simbólicos y omite `.cubik-incoming`.
+- `GET /files` lista el índice con filtro por Space y paginación;
+  `GET /files/storages` reúne los Spaces del Root y de los miembros, con el
+  nombre de su computadora.
+- Cada archivo informa `live`, `cached`, `preview` o `unavailable`. Como la
+  caché y las vistas previas llegan después, ahora solo se producen `live` y
+  `unavailable`.
+- La cuota de subida suma lo ya indexado, lo reservado y lo que espera en el
+  buzón. `file.stored` indexa y libera la reserva en una sola transacción. La
+  pantalla Archivos usa los endpoints reales y se actualiza con
+  `files.changed`; un contador de revisión evita que un miembro descargue la
+  primera página solo para detectar cambios.
+
+Hecho cuando: un cursor repetido no duplica una versión y uno pendiente se
+reanuda; el reescaneo corrige un borrado y un renombre; una entrega aparece en
+la lista; los estados cambian al conectar o apagar el equipo; enlaces y
+`.cubik-incoming` no entran; y un dispositivo ajeno se rechaza.
+
+Límites que quedan:
+
+- Los cambios se comparan por ruta, tamaño y fecha de modificación. Cambiar
+  bytes conservando los tres valores no se detecta hasta el hash de lectura de
+  la fase 4.
+- Los cursores se guardan en JSON durable junto a la identidad; el catálogo
+  usa las tablas existentes, sin migración.
+- Falta probar el cursor y los estados entre dos computadoras reales por
+  Tailscale; los tests usan carpetas, agentes, base de datos y reconexiones
+  reales dentro de un solo proceso.
+- El recorrido completo corre cada minuto y guarda la lista en memoria; un
+  Space con cientos de miles de archivos será lento. La pantalla también pide
+  todas las páginas y renderiza todas las filas, sin virtualización.
+- Los archivos de un Space eliminado o un dispositivo revocado se ocultan,
+  pero sus filas históricas no se borran de SQLite.
+- Una carpeta cambiada por un enlace durante el recorrido queda confinada al
+  contenedor del Space, como la misma carrera documentada en la fase 2.
+- Un escaneo que vea una entrega antes de `file.stored` puede contar por un
+  instante tanto su reserva como su fila indexada. Solo produce un rechazo
+  conservador de subida; al confirmar se unifica la entrada y se libera la
+  reserva atómicamente.
 
 ### Fase 4. Lectura por rangos y caché de bloques
 

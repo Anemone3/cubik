@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 
 import { DatabaseModule } from '../../db/database.module';
 import { DeliveriesModule } from '../deliveries/deliveries.module';
+import { DevicesModule } from '../devices/devices.module';
+import { FilesModule } from '../files/files.module';
 import { NetworkModule } from '../network/network.module';
 import { SetupModule } from '../setup/setup.module';
 import { SpacesModule } from '../spaces/spaces.module';
@@ -22,6 +24,8 @@ import { ControlHub } from './control.hub';
     SetupModule,
     SpacesModule,
     DeliveriesModule,
+    DevicesModule,
+    FilesModule,
   ],
   providers: [ControlHub, ControlGateway, ControlClient],
 })
