@@ -430,10 +430,8 @@ export class FilePreviewService implements OnModuleInit, OnModuleDestroy {
         }
         generated = await this.requestRemote(file, variant);
       }
-      if (signal.aborted) {
-        await rm(generated.temporary, { force: true });
-        throw abortError();
-      }
+      // A reader who left does not undo work that is already done: what was
+      // generated is kept, so the next reader finds it on disk.
       const objectKey = `${generated.sha256}-${file.versionId}-${variant}`;
       const finalPath = join(this.directory, objectKey);
       await rename(generated.temporary, finalPath);

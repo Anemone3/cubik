@@ -7,21 +7,13 @@ referencias «§N» son secciones del documento de diseño. Actualizado el
 
 ## 0. Cerrar lo que está abierto
 
-- [ ] **Fase 5 sin commit.** Miniaturas y vistas previas están en el árbol de
-      trabajo de `file-movement`, sin confirmar. Pasan build, lint, prettier,
-      la comprobación del esquema y los 158 tests del API.
 - [ ] **Repetir la segunda revisión independiente de la Fase 5.** Se lanzó,
       pero su resultado se perdió: no hay veredicto. La primera revisión
       rechazó la fase y sus hallazgos se corrigieron.
-- [ ] **Guardar la miniatura aunque el lector se vaya.** Si quien la pidió
-      cierra antes de que termine, la miniatura ya generada se descarta y hay
-      que hacerla otra vez. Debe guardarse, como los bloques de la caché.
 - [ ] **Comprobar `sharp` dentro del contenedor del espacio.** Las miniaturas
       se generan ahí. Nadie ha arrancado un contenedor real para confirmar que
       el binario nativo está en la imagen; si falta, ninguna miniatura
       funciona.
-- [ ] **Subir `file-movement`.** `main` ya está en GitHub. La rama tiene cinco
-      commits locales sin subir (fases 1 a 4) y, cuando se confirme, la Fase 5.
 - [ ] **Llaves de prueba en el repositorio.** `app/api/tests/fixtures/tls`
       tiene tres llaves privadas para nombres `.invalid`. No protegen nada,
       pero GitHub puede avisar al subirlas. Decidir si se generan al correr

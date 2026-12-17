@@ -561,6 +561,55 @@ test('si el objeto desaparece entre validar y abrir, regenera una vez', async ()
   }
 });
 
+test('si el lector se va durante la generación, la preview se guarda igual', async () => {
+  const root = await harness({ local: false });
+  let calls = 0;
+  let answer;
+  const requested = new Promise((resolve) => {
+    answer = resolve;
+  });
+  root.service.attachRemote({
+    isConnected: () => true,
+    preview: async (_device, request) => {
+      calls++;
+      answer(request);
+    },
+  });
+  const reader = new AbortController();
+  try {
+    const leaving = root.service.open(
+      FILE_ID,
+      'thumb',
+      { via: 'local' },
+      undefined,
+      undefined,
+      reader.signal,
+    );
+    const request = await requested;
+    const { work } = [...root.service.fetching.values()][0];
+    reader.abort();
+    await assert.rejects(leaving, (error) => error.code === 'preview_cancelled');
+    const bytes = await webp();
+    await root.service.accept(
+      request.requestId,
+      caller,
+      sha256(bytes),
+      undefined,
+      '10',
+      '10',
+      String(bytes.length),
+      Readable.from(bytes),
+    );
+    await work;
+    assert.equal(root.sqlite.prepare('select count(*) total from file_previews').get().total, 1);
+    const stored = await root.service.open(FILE_ID, 'thumb', { via: 'local' });
+    assert.deepEqual(await read(stored.stream), bytes);
+    assert.equal(calls, 1);
+  } finally {
+    await root.stop();
+  }
+});
+
 test('la cola tiene tope, cancela al lector y fetching se vacía con error', async () => {
   const root = await harness({ content: 'text' });
   root.service.maxGenerationsPerDevice = 0;

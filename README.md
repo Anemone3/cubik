@@ -639,8 +639,9 @@ transformación se hace en memoria.
 El Root permite dos generaciones simultáneas por computadora y hasta 32 en
 espera. Las siguientes reciben `preview_busy` (503) con `Retry-After`. Dos
 lectores de la misma variante comparten el trabajo; si el último lector se va
-mientras espera, el trabajo sale de la cola. Una respuesta remota vence a los
-25 s. Una vista almacenada no puede superar 12 MiB y el almacén tiene un tope
+mientras espera, el trabajo sale de la cola. Si se va cuando la generación ya
+empezó, esta termina y la vista se guarda para el siguiente. Una respuesta
+remota vence a los 25 s. Una vista almacenada no puede superar 12 MiB y el almacén tiene un tope
 fijo de 1 GiB: al llenarse expulsa la vista más antigua primero.
 
 Los bytes llegan por HTTP, se verifican con SHA-256 y se escriben con temporal,
