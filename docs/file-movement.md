@@ -1,0 +1,147 @@
+# Movimiento de archivos
+
+Plan de trabajo de la rama `file-movement`. Describe cómo viaja un archivo
+entre equipos pasando por el Root y en qué orden se construye. Sigue el
+documento de diseño (secciones 3, 7, 8 y 10) y usa las tablas que ya existen en
+`app/api/src/db/schema/`.
+
+## Regla central
+
+Un archivo siempre aterriza primero en el Root y el Root lo entrega a su
+destino. Es el mismo camino con la PC destino encendida o apagada, y los dos
+tramos se pueden reanudar. El control viaja por WebSocket y los datos por HTTP.
+
+## Escritura: origen → Root → espacio destino
+
+1. **Subida reanudable por partes** al Root con tus (`@tus/server`). Trozos de
+   4 a 8 MB. Si se corta, el origen pregunta hasta qué byte llegó y sigue.
+2. **Comprobación antes del primer byte.** Al crear la subida el Root valida
+   contra el espacio destino: cuota, tamaño máximo por archivo y tipos
+   permitidos. Reserva el espacio (`storage_reservations`) para que dos subidas
+   simultáneas no pasen la cuota.
+3. **Buzón.** El archivo completo queda en `STORAGE_ROOT/mailbox` con su
+   SHA-256. La sesión vive en `upload_sessions` y el envío en `transfers`.
+4. **Entrega con cola y acuse.** Un trabajo de entrega (`jobs`) por archivo y
+   destino. El Root avisa a la PC destino (`file.available`); la PC baja el
+   archivo del Root por HTTP con `Range`, verifica el hash, escribe en un
+   temporal, fuerza la escritura, renombra y responde `file.stored`.
+5. **PC apagada o fallo a medias.** El trabajo espera y se reintenta con espera
+   creciente. La descarga reanuda desde el byte donde quedó.
+6. **Tras el acuse** el Root borra la copia del buzón o la pasa a caché según
+   la política.
+
+La entrega es repetible sin daño: cada archivo lleva un id y un hash, y una PC
+que ya lo tiene responde `file.stored` sin volver a bajarlo.
+
+## Lectura: por partes
+
+- **El listado sale del índice del Root.** No depende de ninguna PC.
+- **El contenido se pide por rangos** (`GET /files/:id/content` con `Range`).
+  El navegador ya lo hace con `<video>` y con las descargas.
+- **Caché de bloques.** El Root parte cada archivo en bloques de 4 MB y guarda
+  los que pasan por él (`cache_entries`, que ya tiene rango). Si tiene el
+  bloque lo sirve; si no, lo pide a la PC dueña, lo reenvía y lo guarda.
+- **Pedir un bloque a una PC sin puertos abiertos.** El Root manda `file.pull`
+  por WebSocket con el rango y un id de traslado; la PC abre una petición HTTP
+  al Root con esos bytes.
+- **Latencia.** Lectura por adelantado de los bloques siguientes cuando es
+  secuencial, y una sola petición a la PC cuando dos lectores piden el mismo
+  bloque.
+
+## Imágenes y vistas previas
+
+- Miniatura (256 px) y vista previa mediana, generadas una vez por la PC dueña
+  (`file_previews`).
+- Guardadas en el Root por hash del contenido: la misma imagen pedida desde
+  otra PC sale del Root sin tocar a la dueña.
+- Servidas como inmutables con el hash en el nombre, para que el navegador y la
+  app no las vuelvan a pedir.
+- Se invalidan por versión y hash, no por fecha.
+
+## Canal de control PC → Root
+
+Un WebSocket que siempre abre la PC, con reconexión y latido cada 30 s. Mismo
+sobre para todos los mensajes: `{ "type", "id", "data" }`, respondido con `ack`
+y el mismo `id`.
+
+| Dirección | Tipo | Para qué |
+| --- | --- | --- |
+| PC → Root | `hello` | Versión del protocolo, sistema, espacios y espacio libre |
+| PC → Root | `index.delta` | Archivos nuevos, borrados o movidos desde el último confirmado |
+| Root → PC | `file.available` | Hay un archivo para ti (id, tamaño, sha256) |
+| PC → Root | `file.stored` | Guardado y verificado |
+| Root → PC | `file.pull` | Envíame este rango de este archivo |
+
+El índice se sincroniza por número de cambio: la PC numera sus cambios
+(`file_changes`) y envía solo los posteriores al último que el Root confirmó.
+
+## Fases
+
+Cada fase se entrega con sus tests y sin romper lo anterior.
+
+### Fase 1. Subida reanudable al buzón del Root
+
+- `POST/HEAD/PATCH/DELETE /uploads` (tus) en el Root.
+- Validación previa contra el espacio destino y reserva de espacio.
+- Hash SHA-256 al completar; el archivo pasa de `uploads` a `mailbox`.
+- Limpieza de subidas abandonadas.
+
+Hecho cuando: una subida cortada a la mitad se reanuda y termina con el mismo
+hash; una que no cabe se rechaza antes del primer byte; dos subidas
+simultáneas no superan la cuota; nada se escribe fuera de `STORAGE_ROOT`.
+
+### Fase 2. Canal de control y entrega al destino
+
+- WebSocket PC → Root con `hello`, `ack`, reconexión y latido.
+- Trabajo de entrega con reintentos; `file.available` y `file.stored`.
+- En la PC: descarga con `Range`, verificación, temporal y renombrado dentro
+  del espacio. Hoy solo el contenedor del espacio ve la carpeta, así que la
+  escritura la hace el agente del espacio.
+
+Hecho cuando: un archivo subido con la PC destino apagada se entrega al
+encenderla; una entrega cortada reanuda; repetir la entrega no duplica el
+archivo; una ruta con `../` o un enlace simbólico se rechaza.
+
+### Fase 3. Índice y listado
+
+- `index.delta` con cursor y confirmación; reescaneo completo periódico.
+- `GET /files` desde el índice del Root, con el estado de cada archivo: en
+  vivo, en caché, solo vista previa o no disponible.
+- La pantalla Archivos deja los datos de ejemplo.
+
+### Fase 4. Lectura por rangos y caché de bloques
+
+- `GET /files/:id/content` con `Range`, `file.pull` y traslado por HTTP.
+- Caché de bloques con límite, expulsión del menos usado y archivos fijados.
+
+Hecho cuando: un video se reproduce y permite saltar sin bajar el archivo
+entero; con la PC apagada se sirve lo que hay en caché; dos lectores del mismo
+bloque provocan una sola petición a la PC.
+
+### Fase 5. Miniaturas y vistas previas
+
+- Generación en la PC dueña, en un proceso aislado con límite de tiempo y de
+  memoria. Entrega al Root y caché por hash.
+
+## Criterios de calidad para todas las fases
+
+- Hash verificado en cada salto. Escritura en temporal, forzada a disco y
+  renombrada.
+- Toda operación repetible sin daño, identificada por id y hash.
+- Rutas resueltas y comprobadas contra la carpeta del espacio. Nunca se siguen
+  enlaces simbólicos.
+- Límites: subidas simultáneas por equipo, tamaño del buzón y de la caché. Al
+  llenarse se rechaza con un motivo claro.
+- Tests de servicio con cortes simulados en cada tramo, al estilo de
+  `app/api/tests/services/`.
+- README actualizado en cada fase.
+
+## Decisiones pendientes
+
+- **Quién sube.** Hoy no hay login ni credenciales por dispositivo. Las rutas
+  nuevas necesitan saber qué equipo llama; mientras tanto solo se aceptan
+  desde el propio equipo o desde la red privada, identificadas por Tailscale.
+- **Buzón activo o no por defecto** (pendiente también en el documento de
+  diseño).
+- **Video que el navegador no reproduce** (MKV, HEVC): queda fuera hasta que
+  exista la vista previa reducida.
