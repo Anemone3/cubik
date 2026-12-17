@@ -32,8 +32,10 @@ Linux. No hace falta saber programar ni crear archivos de configuración.
   donde se guardan los archivos), vincular Tailscale y enlazar tu celular con un
   código QR.
 - **Unirme a un cubículo.** Este equipo se conecta a un Root que ya existe en
-  otro lugar. Tres pasos: bienvenida, unirte (vinculas Tailscale y escribes el
-  nombre del Root en esa red) y tu primer espacio.
+  otro lugar. Dos pasos: bienvenida y unirte (vinculas Tailscale y escribes el
+  nombre del Root en esa red). Al terminar ves los espacios del Root. Aquí no
+  se crea ninguno: si quieres que este equipo aporte una carpeta, la creas
+  después en «Espacios».
 
 Un Root necesita además **HTTPS activado en tu red de Tailscale**, porque los
 demás equipos entran a él por `https://`. Se activa una sola vez en la
@@ -48,9 +50,9 @@ entonces en los registros públicos de certificados; su contenido no.
    archivo `.env`.
 2. En el asistente elige «Unirme a un cubículo» y ponle nombre al equipo, por
    ejemplo «Laptop de Ana». Con ese nombre aparece en Tailscale
-   (`laptop-de-ana`) y en la lista de dispositivos del Root. Hazlo antes de
-   iniciar sesión: sin un nombre propio se llamaría `cubik-root`, igual que el
-   Root, y Tailscale le añadiría un número.
+   (`laptop-de-ana`) y en la lista de dispositivos del Root. El botón de inicio
+   de sesión de Tailscale se habilita al guardar el nombre: sin uno propio se
+   llamaría `cubik-root`, igual que el Root, y Tailscale le añadiría un número.
 3. Inicia sesión en Tailscale con la misma cuenta que el Root.
 4. Escribe el nombre del Root en tu red de Tailscale, por ejemplo `cubik-root`.
    También sirve su dirección completa (`https://cubik-root.tu-red.ts.net`).
@@ -190,6 +192,85 @@ y `resources` apoyándose en `CallerService`, que es el único lugar que decide
 cuándo se puede creer en las cabeceras de Tailscale (ver «Red privada de
 Tailscale»).
 
+## Eventos en vivo
+
+El dashboard mantiene un WebSocket con el backend de su propio equipo, en
+`/events` (`/api/events` a través de nginx). Por él solo se escucha: lo que
+cambia algo sigue siendo una llamada HTTP. Llegan dos clases de evento, en JSON:
+
+| Evento | Qué trae |
+| --- | --- |
+| `system.status` | Estado de conexión de Tailscale: `data.tailscale` y `data.tailnetHttps` |
+| `root.link` | Solo en un miembro: el vínculo con su Root, igual que `GET /setup/link` |
+| `system.changed`, `setup.changed`, `spaces.changed`, `root-spaces.changed`, `devices.changed` | Nada. Avisa de que eso cambió; quien lo muestra lo vuelve a leer por HTTP |
+
+Los estados viajan con su valor y se envían al conectar y cada vez que cambian.
+Los avisos no llevan datos a propósito: el dato se lee por REST, que es la única
+forma de leerlo.
+
+Cómo funciona:
+
+- **Un vigilante por equipo** (`EventsWatcher`). Tailscale, Docker y el Root de
+  un miembro no avisan de nada, así que alguien tiene que mirar. Mira una vez
+  para todos los navegadores, solo mientras haya alguno conectado, y habla solo
+  cuando algo cambia. Lo propio se revisa cada 3 s y lo que depende del Root
+  cada 5 s, por separado: un Root apagado tarda segundos en dar error.
+- **Solo la propia página escucha.** Un navegador deja que cualquier web abra
+  un WebSocket contra `localhost`, así que la conexión se cierra (código 1008)
+  si su `Origin` no es el mismo equipo al que llama. Un cliente que no es un
+  navegador no envía `Origin` y entra, como en el resto de la API.
+- **Latido cada 25 s**, para que nginx no cierre una conexión callada y para
+  soltar a un navegador que se fue sin avisar.
+- **Entre un miembro y su Root no hay WebSocket todavía.** El miembro pregunta
+  al Root por HTTP desde el vigilante, así que un cambio en el Root tarda hasta
+  5 s en verse en el miembro.
+
+## Respaldo en la nube
+
+Cada equipo respalda sus propios espacios en la cuenta de Google Drive del
+usuario, porque es el que tiene los archivos. Funciona igual en un Root y en un
+miembro, y se configura en el dashboard de ese equipo (sección «Nube»). Solo
+responde a llamadas hechas en el propio equipo: por la red privada contesta
+`local_only` (403).
+
+| Endpoint | Responsabilidad |
+| --- | --- |
+| `GET /cloud` | La configuración sin sus secretos: programación, conexión (proveedor, carpeta, ID de cliente, estado, cuenta), si existe la clave, el último respaldo de cada espacio (`runs`) y los que están en curso (`running`) |
+| `PUT /cloud/connection` | Guarda `provider`, `credentials` (`clientId`, `clientSecret`) y `remoteFolder`. Un secreto que no se envía conserva el guardado |
+| `POST /cloud/authorization` | Pide a Google un código y responde `userCode` y `verificationUrl` para que el usuario lo escriba en la página de Google |
+| `GET /cloud/authorization` | `state`: `pending`, `connected`, `denied`, `expired` o `none`. Pregunta a Google solo con la frecuencia que Google indica |
+| `GET /cloud/usage` | Cuenta autorizada y espacio usado y total, leídos de Google en el momento |
+| `POST /cloud/recovery-key` | Crea la clave de cifrado la primera vez y la devuelve para que el usuario guarde una copia. Después devuelve siempre la misma |
+| `POST /cloud/backups/:spaceId` | Empieza a respaldar ese espacio y responde 202. El resultado aparece en `runs` |
+| `PUT /cloud/sync` | Guarda la programación: frecuencia, espacios, retención (diarios, semanales, mensuales), tamaño máximo por archivo y límite de subida |
+| `DELETE /cloud/connection` | Olvida la credencial y retira el permiso en Google. La clave y los respaldos ya hechos se conservan |
+
+Cómo funciona:
+
+- **restic hace el respaldo y rclone lo lleva a Drive.** Los dos vienen en la
+  imagen del Root. Cada respaldo corre en un contenedor de un solo uso
+  (`cubik-backup-*`) que monta la carpeta de un espacio en solo lectura, sin
+  más capacidad que leer archivos, y se borra al terminar. El Root sigue sin
+  montar carpetas del usuario.
+- **Cifrado con una clave que solo tiene el usuario.** restic cifra antes de
+  subir. La clave se crea una vez, se muestra para guardarla fuera del equipo
+  y no se cambia: sin ella los respaldos no se pueden abrir.
+- **Incremental y con retención.** Cada respaldo sube solo lo que cambió.
+  Después se aplica la retención (`forget --prune`) sobre los respaldos de ese
+  espacio.
+- **Programación.** Cada minuto el equipo mira qué toca: cada hora, cada 6
+  horas o una vez al día a una hora. Un equipo que estaba apagado a esa hora
+  respalda al volver.
+- **Nada queda expuesto.** Solo hay llamadas salientes. La autorización usa el
+  flujo OAuth para dispositivos, con el permiso `drive.file`: rclone ve lo que
+  él mismo sube, no el resto del Drive.
+- **Los secretos se guardan en `cloud.json`**, junto a `identity.json`, con
+  permisos `0600` y sin cifrar: los protege el volumen de datos. Durante un
+  respaldo viajan al contenedor como variables de entorno.
+- **Lo que falta.** Restaurar desde la web, la verificación semanal del
+  repositorio (`restic check`), que el Root vea el estado de los respaldos de
+  cada miembro, y los demás destinos del diseño (R2, B2, otra PC, disco USB).
+
 ## Configuración inicial
 
 `SetupModule` decide qué es este equipo: un Root con su cubículo, o un miembro
@@ -201,6 +282,7 @@ del cubículo de otro Root. Sin autenticación en esta fase:
 | `POST /setup/cubicle` | Lo convierte en Root. Recibe `cubicleName` y `ownerName`. Funciona una sola vez; después responde 409 |
 | `POST /setup/join` | Lo convierte en miembro. Recibe `rootUrl` y `deviceName`. Funciona una sola vez |
 | `GET /setup/link` | Solo en un miembro: dirección del Root, si Tailscale lo ve conectado y si responde ahora |
+| `POST /setup/leave` | Solo en un miembro y solo desde el propio equipo: sale del cubículo y vuelve a `pending`. Responde `state` y `removedFromRoot` |
 
 El propietario es el primer usuario de `users`. Todavía no tiene credenciales:
 es un nombre, no una identidad verificada. El nombre del cubículo se escribe en
@@ -229,9 +311,21 @@ Root; lo demás se comprueba contra Tailscale:
 Un miembro conserva su propio `identity.json`: su `serverId` sigue siendo suyo.
 Las llamadas al Root salen por el proxy HTTP de `tailscaled`
 (`TAILNET_PROXY_URL`). Para `https://` el proxy solo abre un túnel y el
-certificado se comprueba contra el nombre del Root. Todavía no hay forma de
-deshacer la unión desde la API:
-se borra `root-link.json` o el volumen de datos.
+certificado se comprueba contra el nombre del Root.
+
+Cómo sale un equipo (`POST /setup/leave`, en Ajustes → Cubículo → «Salir del
+cubículo»):
+
+1. Solo se acepta desde el propio equipo (`localhost:8080`). Por la red privada
+   responde `local_only` (403): nadie saca a otro equipo de su cubículo.
+2. Le pide al Root que lo quite de sus dispositivos (`DELETE /devices/:id`).
+   Salir no depende de esa respuesta: si el Root no contesta, el equipo sale
+   igual y `removedFromRoot` es `false`. Entonces el Root lo sigue listando
+   hasta que se quite allí, en «Dispositivos».
+3. Borra `root-link.json`. El equipo queda sin configurar y el asistente vuelve
+   a empezar: puede unirse a otro Root o crear su propio cubículo.
+
+Los espacios del equipo, sus carpetas y su sesión de Tailscale no se tocan.
 
 ## Dispositivos
 
@@ -275,6 +369,7 @@ dashboard y ve el registro de la creación en vivo.
 | --- | --- |
 | `GET /spaces/options` | Sistema operativo del equipo, si se pueden crear espacios, carpeta sugerida y raíces permitidas |
 | `GET /spaces` | Espacios con su estado (`starting`, `ready`, `stopped`, `failed`) y uso de disco |
+| `GET /spaces/root` | Solo en un miembro: los espacios de su Root. Se los pide al Root en cada llamada (`GET /spaces` en la dirección del vínculo) y comprueba la respuesta. Responde `not_a_member` (404) en un Root, `root_unreachable` (502) si el Root no contesta y `root_answer_invalid` (502) si contesta otra cosa |
 | `POST /spaces` | Crea el contenedor. Recibe nombre, carpeta, tipos de archivo, límites y `createFolder` para crear la carpeta si falta |
 | `PUT /spaces/:id` | Cambia nombre, tipos de archivo y límites. La carpeta no se puede cambiar |
 | `GET /spaces/:id/logs` | Registro del espacio en texto plano, en vivo |

@@ -97,6 +97,8 @@ test('El nombre del equipo se lee de Tailscale', async () => {
       // Tailscale numbered it: another machine had the name.
       dnsName: 'cubik-root-3.example.ts.net',
       editable: true,
+      // Nobody picked it: it is the name every install is born with.
+      chosen: false,
     });
   });
 });
@@ -106,6 +108,7 @@ test('El nombre pedido llega a Tailscale por el archivo', async () => {
     const result = await service.set('laptop-de-ana', LOCAL);
 
     assert.equal(result.name, 'laptop-de-ana');
+    assert.equal(result.chosen, true);
     assert.equal(readFileSync(nameFile, 'utf8'), 'laptop-de-ana\n');
     assert.equal(existsSync(`${nameFile}.tmp`), false);
   });
@@ -128,6 +131,7 @@ test('El nombre no se cambia desde la red privada', async () => {
 test('Donde nadie aplica el nombre, no se puede cambiar', async () => {
   await withTailscale({ editable: false }, async (service) => {
     assert.equal((await service.get()).editable, false);
+    assert.equal((await service.get()).chosen, false);
     await assert.rejects(
       service.set('laptop', LOCAL),
       problemOf('not_editable'),

@@ -5,11 +5,13 @@ import { messageOf, Resource } from '@/shared/lib/resource'
 
 import {
   configureCubicle,
+  getRootLink,
   getSetupState,
   joinRoot,
   renameCubicle,
   type ConfigureCubicle,
   type JoinRoot,
+  type RootLink,
   type SetupState,
 } from './setup.api'
 
@@ -23,6 +25,33 @@ export const useSetupStore = defineStore('setup', () => {
   const isConfigured = computed(() => state.value.data?.configuration === 'ready')
   /** `true` when this machine joined the cubicle of a Root somewhere else. */
   const isMember = computed(() => state.value.data?.role === 'member')
+
+  /**
+   * On a member: how its link with the Root is doing. Shared on purpose: the
+   * card that explains it and the mark next to the cubicle's name read the same.
+   */
+  const link = ref<Resource<RootLink>>(Resource.loading())
+  /** Counts the links that were pushed, to tell when one overtook a read. */
+  let linkPushes = 0
+
+  /** Asked for once, to have something to show before the live channel speaks. */
+  async function loadLink(): Promise<void> {
+    const seen = linkPushes
+
+    try {
+      const data = await getRootLink()
+
+      if (seen === linkPushes) link.value = Resource.success(data)
+    } catch (error) {
+      if (seen === linkPushes) link.value = Resource.error(messageOf(error), link.value.data)
+    }
+  }
+
+  /** The link as the live channel says it, with no call to make. */
+  function applyLink(data: RootLink): void {
+    linkPushes++
+    link.value = Resource.success(data)
+  }
 
   async function load(): Promise<void> {
     try {
@@ -52,5 +81,17 @@ export const useSetupStore = defineStore('setup', () => {
     state.value = Resource.success(await joinRoot(input))
   }
 
-  return { state, isConfigured, isMember, load, ensureLoaded, configure, rename, join }
+  return {
+    state,
+    link,
+    isConfigured,
+    isMember,
+    load,
+    ensureLoaded,
+    loadLink,
+    applyLink,
+    configure,
+    rename,
+    join,
+  }
 })

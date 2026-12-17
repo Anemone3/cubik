@@ -3,6 +3,7 @@ import {
   FastifyAdapter,
   NestFastifyApplication,
 } from '@nestjs/platform-fastify';
+import { WsAdapter } from '@nestjs/platform-ws';
 
 import { AppModule } from './app.module';
 import {
@@ -25,6 +26,8 @@ async function bootstrap() {
   const { logLevel } = app.get(SettingsService).get();
 
   app.useLogger(resolveNestLogLevels(logLevel));
+  // The live channel of the dashboard, on the same port as the API.
+  app.useWebSocketAdapter(new WsAdapter(app));
   app.enableShutdownHooks();
 
   await app.listen(port, host);

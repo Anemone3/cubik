@@ -40,17 +40,36 @@ services:
         dns_name() {
           ts status --json --peers=false 2>/dev/null | sed -n 's/^ *"DNSName": "\(.*\)\.",*$$/\1/p' | head -n 1
         }
+        backend_state() {
+          ts status --json --peers=false 2>/dev/null | sed -n 's/^ *"BackendState": "\(.*\)",*$$/\1/p' | head -n 1
+        }
+        # tailscaled takes this shell's place below, and keeps its process id.
+        TAILSCALED_PID=$$$$
         (
           until ts status --json >/dev/null 2>&1; do sleep 0.5; done
           applied="$$(wanted_name)"
-          # In the background: it waits for the sign-in, and the name can be
-          # chosen before that.
+          # In the background: it waits for the sign-in.
           ( ts up --reset --hostname="$$applied" --accept-dns=false $${TS_AUTHKEY:+--auth-key="$$TS_AUTHKEY"} || true ) &
           served=""
           pause=0
           while :; do
             name="$$(wanted_name)"
-            if [ "$$name" != "$$applied" ] && ts set --hostname="$$name"; then applied="$$name"; fi
+            if [ "$$name" != "$$applied" ]; then
+              case "$$(backend_state)" in
+                NeedsLogin|NoState|"")
+                  # A sign-in that is waiting was asked for under the old
+                  # name, and its link stops working once the name changes
+                  # under it. Ending tailscaled ends this container, Docker
+                  # starts it again, and the new sign-in is asked for under
+                  # the right name from the start.
+                  kill "$$TAILSCALED_PID"
+                  exit 0
+                  ;;
+                *)
+                  if ts set --hostname="$$name"; then applied="$$name"; fi
+                  ;;
+              esac
+            fi
             # Publishes the dashboard to the tailnet with HTTPS, under this
             # machine's full name, so it is published again when the name
             # changes. It needs HTTPS certificates turned on in the tailnet;
@@ -111,9 +130,10 @@ services:
     command:
       - -listenip=0.0.0.0
       - -allowfrom=app
-      - -allowGET=/(v1\.[0-9]+/)?(version|containers/json|containers/cubik-space-[a-f0-9]{12}/(json|logs))
-      - -allowPOST=/(v1\.[0-9]+/)?containers/(create|cubik-space-[a-f0-9]{12}/start)
-      - -allowDELETE=/(v1\.[0-9]+/)?containers/cubik-space-[a-f0-9]{12}
+      # `cubik-backup-*` is the short-lived container that backs up one Space.
+      - -allowGET=/(v1\.[0-9]+/)?(version|containers/json|containers/cubik-(space|backup)-[a-f0-9]{12}/(json|logs))
+      - -allowPOST=/(v1\.[0-9]+/)?containers/(create|cubik-(space|backup)-[a-f0-9]{12}/start)
+      - -allowDELETE=/(v1\.[0-9]+/)?containers/cubik-(space|backup)-[a-f0-9]{12}
       - -allowbindmountfrom=${SPACE_ALLOWED_ROOTS:-/home,/mnt,/media,/run/media,/run/desktop/mnt/host}
 
     volumes:

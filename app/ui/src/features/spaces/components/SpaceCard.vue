@@ -15,7 +15,11 @@ import { useSpacesStore } from '../spaces.store'
 import SpaceConsole from './SpaceConsole.vue'
 import SpaceEditor from './SpaceEditor.vue'
 
-const props = defineProps<{ space: Space }>()
+/**
+ * `readonly` is for a Space that lives on another machine, like the ones of
+ * the Root seen from a member: it is shown, and changed only where it lives.
+ */
+const props = defineProps<{ space: Space; readonly?: boolean }>()
 
 const store = useSpacesStore()
 
@@ -42,6 +46,17 @@ const limits = computed(() =>
     props.space.maxFileBytes !== null && `${formatBytes(props.space.maxFileBytes)} por archivo`,
   ].filter((limit) => limit !== false),
 )
+
+/** How full the disk under the folder is. `null` while the Space cannot say. */
+const diskUsedPercent = computed(() => {
+  const usage = props.space.usage
+
+  if (!usage || usage.totalBytes <= 0) return null
+
+  const used = ((usage.totalBytes - usage.availableBytes) / usage.totalBytes) * 100
+
+  return Math.round(Math.min(100, Math.max(0, used)))
+})
 
 function closeLog(): void {
   logs?.abort()
@@ -117,20 +132,31 @@ onUnmounted(() => logs?.abort())
         <dt class="text-fg-subtle">Límites</dt>
         <dd class="text-fg">{{ limits.length > 0 ? limits.join(' · ') : 'Sin límites' }}</dd>
       </div>
-      <div v-if="space.usage">
-        <dt class="text-fg-subtle">Disco</dt>
-        <dd class="text-fg">
+    </dl>
+
+    <div v-if="space.usage" class="flex flex-col gap-1.5 text-body-sm">
+      <div class="flex flex-wrap justify-between gap-x-4">
+        <span class="text-fg-subtle">Disco</span>
+        <span class="text-fg">
           {{ formatBytes(space.usage.availableBytes) }} libres de
           {{ formatBytes(space.usage.totalBytes) }}
-        </dd>
+        </span>
       </div>
-    </dl>
+      <!-- The text above already says it, so the bar is decoration for a reader. -->
+      <div
+        v-if="diskUsedPercent !== null"
+        class="h-1.5 overflow-hidden rounded-full bg-panel"
+        aria-hidden="true"
+      >
+        <div class="h-full rounded-full bg-accent" :style="{ width: `${diskUsedPercent}%` }" />
+      </div>
+    </div>
 
     <Alert v-if="error" :message="error" />
 
     <SpaceConsole v-if="isLogOpen" :lines="lines" :busy="isFollowing && lines.length === 0" />
 
-    <footer class="flex flex-wrap gap-2">
+    <footer v-if="!readonly" class="flex flex-wrap gap-2">
       <Button variant="outlined" @click="isEditing = true">Editar</Button>
       <Button variant="text" @click="toggleLog">
         {{ isLogOpen ? 'Ocultar registro' : 'Ver registro' }}

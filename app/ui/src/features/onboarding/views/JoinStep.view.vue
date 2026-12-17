@@ -17,6 +17,11 @@ const deviceName = ref('')
 const isJoining = ref(false)
 const error = ref<string | null>(null)
 
+const isNameReady = ref(false)
+// Saving the name asks Tailscale for a new sign-in link, so the one on screen
+// is dropped and read again.
+const linkVersion = ref(0)
+
 const isConnected = computed(() => system.tailscale === 'connected')
 const canJoin = computed(
   () =>
@@ -57,7 +62,13 @@ async function join(): Promise<void> {
     </p>
 
     <!-- Joined: what is left is to see that the link works. -->
-    <RootLinkCard v-if="setup.isMember" />
+    <div v-if="setup.isMember" class="flex flex-col gap-4">
+      <RootLinkCard />
+      <p class="text-body-md text-fg-muted">
+        Al finalizar verás los espacios del Root. Si quieres que este equipo aporte una carpeta
+        propia, la creas después en «Espacios».
+      </p>
+    </div>
 
     <div v-else class="flex flex-col gap-8">
       <div class="flex flex-col gap-3">
@@ -65,14 +76,16 @@ async function join(): Promise<void> {
         <!-- One name for both places: Tailscale, and the Root's list of devices. -->
         <TailscaleName
           v-model="deviceName"
+          v-model:ready="isNameReady"
           :state="system.tailscale"
           fixed-hint="Así aparecerá en la lista de dispositivos del Root."
+          @saved="linkVersion++"
         />
       </div>
 
       <div class="flex flex-col gap-3">
         <h2 class="text-title-sm text-fg">2. Conecta este equipo a Tailscale</h2>
-        <TailscaleLink :state="system.tailscale" />
+        <TailscaleLink :key="linkVersion" :state="system.tailscale" :login-locked="!isNameReady" />
         <p class="text-body-sm text-fg-subtle">Usa la misma cuenta de Tailscale que el Root.</p>
       </div>
 

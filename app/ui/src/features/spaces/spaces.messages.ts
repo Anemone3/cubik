@@ -38,6 +38,11 @@ const PROBLEMS: Record<string, string> = {
   folder_not_allowed: 'Docker no tiene permiso para usar esa carpeta.',
   space_not_found: 'Ese espacio ya no existe.',
   docker_failed: 'Docker no pudo crear el espacio.',
+  not_a_member: 'Este equipo no está unido a ningún Root.',
+  root_unreachable:
+    'El Root no responde ahora. Sus espacios aparecerán cuando vuelva a estar conectado.',
+  root_answer_invalid:
+    'El Root respondió algo que este equipo no entiende. Comprueba que los dos tengan la misma versión de Cubik.',
 }
 
 // Where Windows needs other words: its paths are written differently.

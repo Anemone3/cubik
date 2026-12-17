@@ -88,7 +88,7 @@ export class TailscaleService {
    */
   requestJson(
     url: URL,
-    init: { method?: 'GET' | 'POST'; body?: unknown } = {},
+    init: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown } = {},
   ): Promise<TailnetResponse> {
     const proxy = new URL(
       this.config.get('TAILNET_PROXY_URL', { infer: true }),

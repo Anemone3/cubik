@@ -56,6 +56,7 @@ const STATUS_BY_PROBLEM: Partial<Record<SpaceProblem, HttpStatus>> = {
   unsupported_os: HttpStatus.NOT_IMPLEMENTED,
   docker_unavailable: HttpStatus.SERVICE_UNAVAILABLE,
   docker_failed: HttpStatus.BAD_GATEWAY,
+  root_answer_invalid: HttpStatus.BAD_GATEWAY,
 };
 
 /** The UI words the failure from `code`; `message` is for whoever debugs it. */
@@ -227,6 +228,24 @@ export class SpacesService implements OnApplicationBootstrap {
     } catch (error) {
       throw this.translate(error);
     }
+  }
+
+  /**
+   * Where Docker mounts the folder of a Space from. It is what another
+   * container needs to read that folder, which the Root itself never does.
+   */
+  async getMountSource(id: string): Promise<string> {
+    await this.requireSpace(id);
+
+    const name = `${CONTAINER_PREFIX}${id}`;
+    const source = (await this.docker.inspectContainer(name)).HostConfig
+      .Mounts?.[0]?.Source;
+
+    if (!source) {
+      throw new SpaceException('docker_failed', `${name} has no folder`);
+    }
+
+    return source;
   }
 
   async followLogs(id: string): Promise<ReadableStream<Uint8Array>> {

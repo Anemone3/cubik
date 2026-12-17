@@ -43,6 +43,16 @@
   --color-line: #d2c4e6;
   --color-line-subtle: #e7ddf3;
 
+  /* One colour per kind of file, for charts and their legends. Data, not
+     brand: they stay the same in every palette and mode, so a kind keeps its
+     colour wherever it shows up. Mid tones, readable on both panels. */
+  --color-kind-images: #34c77b;
+  --color-kind-videos: #f59e42;
+  --color-kind-audio: #e879b9;
+  --color-kind-documents: #4f9cf5;
+  --color-kind-archives: #a78bfa;
+  --color-kind-other: #94a3b8;
+
   /* Shape scale. Overrides Tailwind's radii so there is only one scale. */
   --radius-xs: 0.25rem;
   --radius-sm: 0.5rem;

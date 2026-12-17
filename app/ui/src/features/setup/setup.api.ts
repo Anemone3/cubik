@@ -57,6 +57,21 @@ export function joinRoot(input: JoinRoot): Promise<SetupState> {
   return postJson<SetupState>('/setup/join', input)
 }
 
+export interface LeaveResult {
+  /** What this machine is now: not configured. */
+  state: SetupState
+  /** `false` when the Root could not be told and still lists this machine. */
+  removedFromRoot: boolean
+}
+
+/**
+ * Takes this machine out of the cubicle it joined. Only a member can, and only
+ * from the machine itself. It works with the Root off too.
+ */
+export function leaveCubicle(): Promise<LeaveResult> {
+  return postJson<LeaveResult>('/setup/leave', {})
+}
+
 /** Only a member has one. */
 export function getRootLink(): Promise<RootLink> {
   return getJson<RootLink>('/setup/link')

@@ -1,11 +1,15 @@
 import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 
-import { rename, writeFile } from 'node:fs/promises';
+import { readFile, rename, writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { InitializerConfigService } from '../../../config/initializer/initializer.config';
 import type { Caller } from '../caller.service';
-import type { MachineName, MachineNameProblem } from './machine-name';
+import {
+  MACHINE_NAME_PATTERN,
+  type MachineName,
+  type MachineNameProblem,
+} from './machine-name';
 import { TailscaleService } from './tailscale.service';
 
 const POLL_MS = 250;
@@ -44,18 +48,20 @@ export class MachineNameService {
     private readonly tailscaleService: TailscaleService,
   ) {
     this.file = config.get('TAILSCALE_NAME_FILE', { infer: true });
-    // The other side looks at the file every couple of seconds.
+    // The other side looks at the file every couple of seconds, and before
+    // the sign-in it starts Tailscale again to take the name.
     this.applyTimeoutMs =
-      2 * config.get('TAILSCALE_TIMEOUT_MS', { infer: true });
+      4 * config.get('TAILSCALE_TIMEOUT_MS', { infer: true });
   }
 
   async get(): Promise<MachineName> {
-    const [name, dnsName] = await Promise.all([
+    const [name, dnsName, chosen] = await Promise.all([
       this.readName(),
       this.readDnsName(),
+      this.wasChosen(),
     ]);
 
-    return { name, dnsName, editable: this.file !== '' };
+    return { name, dnsName, editable: this.file !== '', chosen };
   }
 
   /** Resolves once Tailscale has the name. `name` is already a valid one. */
@@ -86,6 +92,19 @@ export class MachineNameService {
 
   private readName(): Promise<string | null> {
     return this.tailscaleService.getHostname().catch(() => null);
+  }
+
+  /** The file is there once a name was asked for from the dashboard. */
+  private async wasChosen(): Promise<boolean> {
+    if (!this.file) return false;
+
+    try {
+      return MACHINE_NAME_PATTERN.test(
+        (await readFile(this.file, 'utf8')).trim(),
+      );
+    } catch {
+      return false;
+    }
   }
 
   private async readDnsName(): Promise<string | null> {

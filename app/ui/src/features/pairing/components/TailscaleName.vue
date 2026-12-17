@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watchEffect } from 'vue'
 
 import type { TailscaleState } from '@/features/system'
 import { usePolling } from '@/shared/composables/usePolling'
@@ -25,6 +25,14 @@ import { getMachineName, setMachineName, type MachineName } from '../pairing.api
  */
 const props = defineProps<{ state: TailscaleState | null; fixedHint?: string }>()
 const typed = defineModel<string>({ default: '' })
+/**
+ * `true` once the machine has the name it signs in with: one picked here, or
+ * the only one it can have. The sign-in waits for it, because a name that
+ * changes while a sign-in is waiting makes its link stop working.
+ */
+const ready = defineModel<boolean>('ready', { default: false })
+/** The name was just applied. Whatever was read from Tailscale before is stale. */
+const emit = defineEmits<{ saved: [] }>()
 
 const machine = ref<MachineName | null>(null)
 const isSaving = ref(false)
@@ -45,9 +53,17 @@ usePolling(async () => {
   isPrefilled = true
 }, 3000)
 
+watchEffect(() => {
+  ready.value = machine.value !== null && (!machine.value.editable || machine.value.chosen)
+})
+
 const isEditable = computed(() => machine.value?.editable ?? true)
 const wanted = computed(() => toMachineName(typed.value))
-const isSaved = computed(() => wanted.value !== '' && machine.value?.name === wanted.value)
+const isSaved = computed(
+  () =>
+    wanted.value !== '' && machine.value?.chosen === true && machine.value.name === wanted.value,
+)
+// The name the machine was born with can be kept, but it has to be said.
 const canSave = computed(
   () => machine.value !== null && wanted.value !== '' && !isSaved.value && !isSaving.value,
 )
@@ -68,7 +84,7 @@ const wasNumbered = computed(() => {
 
 /** The address of a connected machine starts with its name. */
 const changesAddress = computed(
-  () => props.state === 'connected' && wanted.value !== '' && !isSaved.value,
+  () => props.state === 'connected' && wanted.value !== '' && machine.value?.name !== wanted.value,
 )
 
 async function save(): Promise<void> {
@@ -79,6 +95,7 @@ async function save(): Promise<void> {
 
   try {
     machine.value = await setMachineName(wanted.value)
+    emit('saved')
   } catch (failure) {
     error.value = machineNameProblemOf(failure)
   } finally {

@@ -19,17 +19,28 @@ import {
   type CreateSpace,
   type UpdateSpace,
 } from './spaces.schema';
+import { RootSpacesService } from './root-spaces.service';
 import { SpacesService } from './spaces.service';
 
 @Controller('spaces')
 @UsePipes(new StandardSchemaValidationPipe())
 export class SpacesController {
-  constructor(private readonly spacesService: SpacesService) {}
+  constructor(
+    private readonly spacesService: SpacesService,
+    private readonly rootSpacesService: RootSpacesService,
+  ) {}
 
   @Get('options')
   @Header('Cache-Control', 'no-store')
   getOptions() {
     return this.spacesService.getOptions();
+  }
+
+  /** On a member only: the Spaces of its Root, read from the Root right now. */
+  @Get('root')
+  @Header('Cache-Control', 'no-store')
+  listRoot() {
+    return this.rootSpacesService.list();
   }
 
   @Get()

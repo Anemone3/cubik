@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 
 import { PairingQr } from '@/features/pairing'
-import { usePolling } from '@/shared/composables/usePolling'
+import { useLive } from '@/shared/composables/useLive'
 import { messageOf, Resource } from '@/shared/lib/resource'
 import Alert from '@/shared/ui/Alert.vue'
 import AsyncSection from '@/shared/ui/AsyncSection.vue'
@@ -27,8 +27,9 @@ async function load(): Promise<void> {
   }
 }
 
-// Who is connected changes on its own, so the list keeps asking.
-usePolling(load, 5000)
+// Who is connected changes on its own: the backend says when, and the list
+// is read again.
+useLive(load, ['devices.changed'])
 
 const summary = computed(() => {
   const list = devices.value.data ?? []

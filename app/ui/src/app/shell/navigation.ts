@@ -41,7 +41,16 @@ export interface RailBrand {
  */
 export const NAVIGATION_SECTIONS: NavigationSection[] = [
   { id: 'home', label: 'Inicio', iconPath: ICON.home, routeName: 'home', items: [] },
+  { id: 'files', label: 'Archivos', iconPath: ICON.folder, routeName: 'files', items: [] },
   { id: 'spaces', label: 'Espacios', iconPath: ICON.hardDrive, routeName: 'spaces', items: [] },
+  {
+    id: 'cloud',
+    label: 'Nube',
+    iconPath: ICON.cloud,
+    routeName: 'cloud',
+    // On every machine: each one backs up its own Spaces.
+    items: [],
+  },
   {
     id: 'devices',
     label: 'Dispositivos',

@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
 
-import { TailscaleName } from '@/features/pairing'
-import { useSetupStore } from '@/features/setup'
+import { TailscaleLink, TailscaleName } from '@/features/pairing'
+import { LeaveCubicle, useSetupStore } from '@/features/setup'
 import { useSpacesStore } from '@/features/spaces'
-import { useSystemStore } from '@/features/system'
-import { usePolling } from '@/shared/composables/usePolling'
+import { ReadinessChecklist, useSystemStore } from '@/features/system'
+import { useLive } from '@/shared/composables/useLive'
+import AsyncSection from '@/shared/ui/AsyncSection.vue'
 import PageHeader from '@/shared/ui/PageHeader.vue'
 
 import CubicleNames from '../components/CubicleNames.vue'
@@ -15,7 +16,7 @@ const system = useSystemStore()
 const setup = useSetupStore()
 const spaces = useSpacesStore()
 
-usePolling(system.refresh, 5000)
+useLive(system.refresh, ['system.changed', 'system.status'])
 onMounted(spaces.loadOptions)
 
 const HOST_OS_LABELS = { linux: 'Linux', windows: 'Windows', macos: 'macOS' } as const
@@ -40,6 +41,28 @@ const about = computed(() => {
       title="Ajustes"
       subtitle="Lo que se puede cambiar de este equipo y de su cubículo."
     />
+
+    <section class="flex flex-col gap-4">
+      <div>
+        <h2 class="text-title-md text-fg">Estado</h2>
+        <p class="mt-1 text-body-md text-fg-muted">
+          Lo que Cubik necesita en este equipo para funcionar, y cómo está ahora.
+        </p>
+      </div>
+
+      <AsyncSection :resource="system.snapshot" :retry="system.refresh">
+        <template #default="{ data }">
+          <div class="flex flex-col gap-2">
+            <ReadinessChecklist :readiness="data.readiness" />
+            <!-- Only a Root is reached by HTTPS, so only there it is part of being ready. -->
+            <TailscaleLink
+              :state="data.tailscale"
+              :https="setup.isMember ? undefined : data.tailnetHttps"
+            />
+          </div>
+        </template>
+      </AsyncSection>
+    </section>
 
     <section class="flex flex-col gap-4">
       <div>
@@ -72,9 +95,12 @@ const about = computed(() => {
         </p>
       </div>
 
-      <p v-if="setup.isMember" class="rounded-md bg-surface px-4 py-3 text-body-lg text-fg">
-        {{ setup.state.data?.cubicleName }}
-      </p>
+      <template v-if="setup.isMember">
+        <p class="rounded-md bg-surface px-4 py-3 text-body-lg text-fg">
+          {{ setup.state.data?.cubicleName }}
+        </p>
+        <LeaveCubicle />
+      </template>
       <CubicleNames v-else />
     </section>
 

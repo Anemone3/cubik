@@ -84,4 +84,17 @@ export class RootLinkStore {
 
     this.link = next;
   }
+
+  /** Forgets the Root. Removing a file that is already gone is not an error. */
+  async clear(): Promise<void> {
+    try {
+      await rm(this.path, { force: true });
+    } catch (error) {
+      throw new Error(`Unable to remove root link file: ${this.path}`, {
+        cause: error,
+      });
+    }
+
+    this.link = null;
+  }
 }

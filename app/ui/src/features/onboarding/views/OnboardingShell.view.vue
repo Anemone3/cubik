@@ -3,8 +3,8 @@ import { computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { useSetupStore } from '@/features/setup'
-import { ReadinessChecklist, useSystemStore } from '@/features/system'
-import { usePolling } from '@/shared/composables/usePolling'
+import { ReadinessChecklist, useSystemStore, type SystemStatus } from '@/features/system'
+import { useEvent, useLive } from '@/shared/composables/useLive'
 import Button from '@/shared/ui/Button.vue'
 import Icon from '@/shared/ui/Icon.vue'
 import IconButton from '@/shared/ui/IconButton.vue'
@@ -30,7 +30,15 @@ const {
   goBack,
 } = useOnboarding()
 
-usePolling(() => Promise.all([system.refresh(), setup.ensureLoaded()]), 3000)
+// Tailscale's state arrives by itself, which is what the sign-in step waits
+// for. While the Root is still starting there is no channel yet, and this asks
+// on a timer instead.
+useEvent<SystemStatus>('system.status', system.applyStatus)
+useLive(
+  () => Promise.all([system.refresh(), setup.ensureLoaded()]),
+  ['system.changed', 'setup.changed'],
+  3000,
+)
 
 /**
  * Starting the Root is not a step: nobody has to do anything. The wizard just

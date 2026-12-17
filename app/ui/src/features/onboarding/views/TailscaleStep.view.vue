@@ -1,8 +1,15 @@
 <script setup lang="ts">
+import { ref } from 'vue'
+
 import { TailscaleLink, TailscaleName } from '@/features/pairing'
 import { useSystemStore } from '@/features/system'
 
 const system = useSystemStore()
+
+const isNameReady = ref(false)
+// Saving the name asks Tailscale for a new sign-in link, so the one on screen
+// is dropped and read again.
+const linkVersion = ref(0)
 </script>
 
 <template>
@@ -15,9 +22,14 @@ const system = useSystemStore()
 
     <div class="flex flex-col gap-8">
       <!-- First: the machine signs in under the name it has by then. -->
-      <TailscaleName :state="system.tailscale" />
+      <TailscaleName v-model:ready="isNameReady" :state="system.tailscale" @saved="linkVersion++" />
 
-      <TailscaleLink :state="system.tailscale" :https="system.tailnetHttps" />
+      <TailscaleLink
+        :key="linkVersion"
+        :state="system.tailscale"
+        :https="system.tailnetHttps"
+        :login-locked="!isNameReady"
+      />
     </div>
 
     <p class="mt-6 text-body-sm text-fg-subtle">

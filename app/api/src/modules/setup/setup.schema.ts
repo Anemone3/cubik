@@ -45,6 +45,17 @@ export interface RootLinkStatus {
   reachable: boolean;
 }
 
+/** What leaving a cubicle left behind. */
+export interface LeaveResult {
+  /** What this machine is now: not configured, ready to be set up again. */
+  state: SetupState;
+  /**
+   * `false` when the Root could not be told, so it still lists this machine
+   * among its devices until somebody removes it there.
+   */
+  removedFromRoot: boolean;
+}
+
 export type JoinProblem =
   | 'already_configured'
   | 'url_invalid'
@@ -56,4 +67,5 @@ export type JoinProblem =
   | 'not_a_cubik_root'
   | 'root_not_configured'
   | 'registration_refused'
-  | 'not_a_member';
+  | 'not_a_member'
+  | 'local_only';

@@ -16,9 +16,12 @@ import { getTailscaleLoginUrl } from '../pairing.api'
  * `https` is only passed on a Root, which its devices reach by HTTPS: `false`
  * means the tailnet has no certificates turned on, so being connected is not
  * enough yet. A machine that joins a Root needs none and leaves it out.
+ *
+ * `loginLocked` holds the sign-in back while the machine does not have its
+ * name yet: the link is asked for under the name it has at that moment.
  */
 const props = withDefaults(
-  defineProps<{ state: TailscaleState | null; https?: boolean | null }>(),
+  defineProps<{ state: TailscaleState | null; https?: boolean | null; loginLocked?: boolean }>(),
   // Vue turns a boolean prop that is left out into `false`, which here would
   // read as "certificates are off".
   { https: undefined },
@@ -103,7 +106,14 @@ const isWaiting = computed(() => props.state === null || props.state === 'starti
       </Button>
 
       <template v-else-if="state === 'needs_login'">
-        <Button v-if="loginUrl" :href="loginUrl" class="self-start">
+        <template v-if="loginLocked">
+          <Button disabled class="self-start">
+            Iniciar sesión en Tailscale
+            <Icon :path="ICON.arrowUpRight" />
+          </Button>
+          <p class="text-body-sm text-fg-subtle">Guarda primero el nombre de este equipo.</p>
+        </template>
+        <Button v-else-if="loginUrl" :href="loginUrl" class="self-start">
           Iniciar sesión en Tailscale
           <Icon :path="ICON.arrowUpRight" />
         </Button>

@@ -20,6 +20,8 @@ export default defineConfig({
       "/api": {
         target: process.env.CUBIK_API_URL ?? "http://127.0.0.1:3000",
         rewrite: (path) => path.replace(/^\/api/, ""),
+        // The live channel (`/api/events`) is a WebSocket.
+        ws: true,
       },
     },
   },

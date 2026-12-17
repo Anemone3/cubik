@@ -23,6 +23,11 @@ export interface MachineName {
   dnsName: string | null;
   /** `false` where nobody applies a change, which is the case outside Docker. */
   editable: boolean;
+  /**
+   * Someone picked the name in the dashboard. Until then the machine carries
+   * the one it was born with, which every install shares.
+   */
+  chosen: boolean;
 }
 
 export type MachineNameProblem =

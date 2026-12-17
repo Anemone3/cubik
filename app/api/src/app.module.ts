@@ -2,7 +2,9 @@ import { Module } from '@nestjs/common';
 
 import { InitializerModule } from './config/initializer/initializer.module';
 import { DatabaseModule } from './db/database.module';
+import { CloudModule } from './modules/cloud/cloud.module';
 import { DevicesModule } from './modules/devices/devices.module';
+import { EventsModule } from './modules/events/events.module';
 import { IdentityModule } from './modules/identity/identity.module';
 import { PairingModule } from './modules/pairing/pairing.module';
 import { SettingsModule } from './modules/settings/settings.module';
@@ -21,6 +23,8 @@ import { SystemModule } from './modules/system/system.module.js';
     SpacesModule,
     DevicesModule,
     PairingModule,
+    EventsModule,
+    CloudModule,
   ],
 })
 export class AppModule {}

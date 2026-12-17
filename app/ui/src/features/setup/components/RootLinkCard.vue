@@ -1,52 +1,30 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 
-import { usePolling } from '@/shared/composables/usePolling'
-import { messageOf, Resource } from '@/shared/lib/resource'
+import { useEvent, useLive } from '@/shared/composables/useLive'
 import AsyncSection from '@/shared/ui/AsyncSection.vue'
 import Icon from '@/shared/ui/Icon.vue'
 import { ICON } from '@/shared/ui/icons'
 
-import { getRootLink, type RootLink } from '../setup.api'
+import type { RootLink } from '../setup.api'
+import { rootLinkStatusOf } from '../setup.messages'
+import { useSetupStore } from '../setup.store'
 
 /**
  * On a member: the Root it belongs to and whether it can be reached right now.
- * It asks again every few seconds, because a link is only as good as its last
- * answer.
+ * The link is a connection state, so it arrives by the live channel each time
+ * it changes. It is asked for once, to have something to show before that.
  */
-const link = ref<Resource<RootLink>>(Resource.loading())
+const setup = useSetupStore()
 
-async function load(): Promise<void> {
-  try {
-    link.value = Resource.success(await getRootLink())
-  } catch (error) {
-    link.value = Resource.error(messageOf(error), link.value.data)
-  }
-}
+useLive(setup.loadLink, [])
+useEvent<RootLink>('root.link', setup.applyLink)
 
-usePolling(load, 5000)
-
-/** The first thing that is wrong, from this machine outwards. */
-const status = computed(() => {
-  const data = link.value.data
-
-  if (!data) return null
-  if (!data.tailscaleConnected) {
-    return { ok: false, title: 'Este equipo no está conectado a Tailscale' }
-  }
-  if (data.rootOnline === false) {
-    return { ok: false, title: 'El Root está desconectado de Tailscale' }
-  }
-  if (!data.reachable) {
-    return { ok: false, title: 'El Root no responde' }
-  }
-
-  return { ok: true, title: 'Conectado al Root' }
-})
+const status = computed(() => rootLinkStatusOf(setup.link.data))
 </script>
 
 <template>
-  <AsyncSection :resource="link" :retry="load">
+  <AsyncSection :resource="setup.link" :retry="setup.loadLink">
     <template #default="{ data }">
       <div class="flex flex-col gap-4 rounded-lg bg-surface p-5">
         <div class="flex items-center gap-4" aria-live="polite">

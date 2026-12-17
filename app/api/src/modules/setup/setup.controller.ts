@@ -5,10 +5,12 @@ import {
   Header,
   Post,
   Put,
+  Req,
   StandardSchemaValidationPipe,
   UsePipes,
 } from '@nestjs/common';
 
+import { CallerService, type CallerSource } from '../network/caller.service';
 import { JoinService } from './join.service';
 import {
   configureCubicleSchema,
@@ -24,6 +26,7 @@ export class SetupController {
   constructor(
     private readonly setupService: SetupService,
     private readonly joinService: JoinService,
+    private readonly callerService: CallerService,
   ) {}
 
   @Get('state')
@@ -51,6 +54,16 @@ export class SetupController {
   @Header('Cache-Control', 'no-store')
   join(@Body({ schema: joinRootSchema }) input: JoinRoot) {
     return this.joinService.join(input);
+  }
+
+  /**
+   * On a member only, and only from the machine itself: it leaves the cubicle
+   * and goes back to not being configured.
+   */
+  @Post('leave')
+  @Header('Cache-Control', 'no-store')
+  async leave(@Req() request: CallerSource) {
+    return this.joinService.leave(await this.callerService.resolve(request));
   }
 
   /** On a member only: how its link with the Root is doing right now. */

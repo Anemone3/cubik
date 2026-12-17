@@ -26,6 +26,6 @@ const rootLinkProvider = {
   imports: [DatabaseModule, IdentityModule, NetworkModule],
   controllers: [SetupController],
   providers: [rootLinkProvider, SetupService, JoinService],
-  exports: [SetupService],
+  exports: [SetupService, JoinService],
 })
 export class SetupModule {}

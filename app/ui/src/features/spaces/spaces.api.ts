@@ -48,6 +48,14 @@ export function listSpaces(): Promise<Space[]> {
   return getJson<Space[]>('/spaces')
 }
 
+/**
+ * Only a member has them: the Spaces of the Root it joined, as the Root
+ * answers right now. They are read here and managed on the Root.
+ */
+export function listRootSpaces(): Promise<Space[]> {
+  return getJson<Space[]>('/spaces/root')
+}
+
 export function createSpace(input: SpaceInput): Promise<Space> {
   return postJson<Space>('/spaces', input)
 }

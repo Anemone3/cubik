@@ -7,6 +7,7 @@ import {
   createSpace,
   deleteSpace,
   getSpaceOptions,
+  listRootSpaces,
   listSpaces,
   updateSpace,
   type Space,
@@ -14,13 +15,16 @@ import {
   type SpaceOptions,
   type SpaceUpdate,
 } from './spaces.api'
+import { spaceProblemOf } from './spaces.messages'
 
 /**
- * The Spaces of this cubicle. Shared on purpose: the wizard, the Spaces screen
+ * The Spaces of this machine. Shared on purpose: the wizard, the Spaces screen
  * and the form that creates one all look at the same list.
  */
 export const useSpacesStore = defineStore('spaces', () => {
   const spaces = ref<Resource<Space[]>>(Resource.loading())
+  /** On a member: the Spaces of its Root. They live there and are only read here. */
+  const rootSpaces = ref<Resource<Space[]>>(Resource.loading())
   const options = ref<Resource<SpaceOptions>>(Resource.loading())
 
   const hasSpaces = computed(() => (spaces.value.data?.length ?? 0) > 0)
@@ -35,6 +39,15 @@ export const useSpacesStore = defineStore('spaces', () => {
       spaces.value = Resource.success(await listSpaces())
     } catch (error) {
       spaces.value = Resource.error(messageOf(error), spaces.value.data)
+    }
+  }
+
+  /** A Root that does not answer keeps the last list on screen, with the reason. */
+  async function loadRoot(): Promise<void> {
+    try {
+      rootSpaces.value = Resource.success(await listRootSpaces())
+    } catch (error) {
+      rootSpaces.value = Resource.error(spaceProblemOf(error), rootSpaces.value.data)
     }
   }
 
@@ -64,5 +77,17 @@ export const useSpacesStore = defineStore('spaces', () => {
     await load()
   }
 
-  return { spaces, options, hasSpaces, canCreate, load, loadOptions, create, update, remove }
+  return {
+    spaces,
+    rootSpaces,
+    options,
+    hasSpaces,
+    canCreate,
+    load,
+    loadRoot,
+    loadOptions,
+    create,
+    update,
+    remove,
+  }
 })

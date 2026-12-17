@@ -31,6 +31,10 @@ const DevicesService = await load(
   'modules/devices/devices.service.js',
   'DevicesService',
 );
+const RootSpacesService = await load(
+  'modules/spaces/root-spaces.service.js',
+  'RootSpacesService',
+);
 
 const ROOT_NODE = {
   ID: 'node-root',
@@ -61,6 +65,20 @@ const PHONE_NODE = {
   UserID: 7,
 };
 const USERS = { 7: { LoginName: 'ana@example.com' } };
+
+/** A Space the way a Root lists it. */
+const SPACE = {
+  id: 'a25aaa321ffe',
+  name: 'Fotos',
+  path: '/home/ana/Cubik',
+  allowedKinds: ['images'],
+  maxBytes: 5_368_709_120,
+  maxFiles: null,
+  maxFileBytes: null,
+  createdAt: 1_797_473_454_579,
+  state: 'ready',
+  usage: { entries: 3, totalBytes: 1_000_000, availableBytes: 400_000 },
+};
 
 function statusOf(self, peers, backendState = 'Running') {
   return {
@@ -122,11 +140,14 @@ async function createMachine(scratch, name, proxyUrl) {
   const tailscale = new TailscaleService(config);
   const setup = new SetupService(database, identity, rootLink);
   const devices = new DevicesService(database, setup, tailscale);
+  const joinService = new JoinService(setup, identity, tailscale, rootLink);
 
   return Object.assign(machine, {
     identity,
     setup,
     linkPath,
+    /** What `GET /spaces` answers when this machine is served as a Root. */
+    spaces: [],
     devices: {
       list: () => devices.list(),
       remove: (id) => devices.remove(id),
@@ -134,7 +155,8 @@ async function createMachine(scratch, name, proxyUrl) {
       register: (input, caller = { via: 'local' }) =>
         devices.register(input, caller),
     },
-    join: new JoinService(setup, identity, tailscale, rootLink),
+    join: joinService,
+    rootSpaces: new RootSpacesService(joinService),
     async stop() {
       await close(localApi);
       database.$client.close();
@@ -167,6 +189,20 @@ function serveCubik(machine) {
       }
       if (route === 'GET /api/setup/state') {
         return send(200, machine.setup.getState());
+      }
+      if (route === 'GET /api/spaces') return send(200, machine.spaces);
+      if (
+        incoming.method === 'DELETE' &&
+        incoming.url.startsWith('/api/devices/')
+      ) {
+        try {
+          machine.devices.remove(incoming.url.slice('/api/devices/'.length));
+        } catch (error) {
+          return send(error.getStatus(), error.getResponse());
+        }
+
+        response.writeHead(204);
+        return response.end();
       }
       if (route === 'POST /api/devices') {
         // What Tailscale Serve hands the Root: the caller is the PC, whatever
@@ -403,6 +439,53 @@ test('Un equipo se une a un Root por su URL y el Root lo registra', async () => 
     );
     assert.equal(await problemOf(root.join.getLink()), 'not_a_member');
 
+    // A member sees the Spaces of its Root, asked for at the linked address.
+    assert.deepEqual(await pc.rootSpaces.list(), []);
+    root.spaces = [SPACE];
+    calls.length = 0;
+    assert.deepEqual(await pc.rootSpaces.list(), [SPACE]);
+    assert.deepEqual(calls, [`GET ${link.apiUrl}/spaces`]);
+
+    // What the Root says is checked, and a Root has no Root to ask.
+    root.spaces = [{ ...SPACE, state: 'exploded' }];
+    assert.equal(await problemOf(pc.rootSpaces.list()), 'root_answer_invalid');
+    root.spaces = { message: 'Internal server error' };
+    assert.equal(await problemOf(pc.rootSpaces.list()), 'root_answer_invalid');
+    assert.equal(await problemOf(root.rootSpaces.list()), 'not_a_member');
+
+    // Leaving is done at the machine, never from the private network.
+    const LOCAL = { via: 'local' };
+
+    assert.equal(
+      await problemOf(
+        pc.join.leave({ via: 'tailnet', address: '100.64.0.3', login: null }),
+      ),
+      'local_only',
+    );
+    assert.equal(await problemOf(root.join.leave(LOCAL)), 'not_a_member');
+    assert.equal(existsSync(pc.linkPath), true);
+
+    // The member leaves: the Root takes it off its devices and this machine
+    // is back to choosing what to be.
+    root.spaces = [];
+    assert.deepEqual(await pc.join.leave(LOCAL), {
+      state: {
+        configuration: 'pending',
+        role: null,
+        cubicleName: 'Mi Cubículo',
+        ownerName: null,
+      },
+      removedFromRoot: true,
+    });
+    assert.deepEqual(await root.devices.list(), []);
+    assert.equal(existsSync(pc.linkPath), false);
+    assert.equal(await problemOf(pc.join.getLink()), 'not_a_member');
+    assert.equal(await problemOf(pc.join.leave(LOCAL)), 'not_a_member');
+
+    // It can join again, the same Root or another one.
+    assert.equal((await pc.join.join(input)).role, 'member');
+    assert.equal((await root.devices.list()).length, 1);
+
     // With the Root gone the link says so instead of failing.
     await close(rootServer);
     pc.status = statusOf(PC_NODE, [{ ...ROOT_NODE, Online: false }]);
@@ -411,6 +494,16 @@ test('Un equipo se une a un Root por su URL y el Root lo registra', async () => 
 
     assert.equal(broken.rootOnline, false);
     assert.equal(broken.reachable, false);
+    assert.equal(await problemOf(pc.rootSpaces.list()), 'root_unreachable');
+
+    // A Root that does not answer cannot keep its member: it leaves anyway,
+    // and says that the Root still lists it.
+    const left = await pc.join.leave(LOCAL);
+
+    assert.equal(left.removedFromRoot, false);
+    assert.equal(left.state.role, null);
+    assert.equal(existsSync(pc.linkPath), false);
+    assert.equal((await root.devices.list()).length, 1);
   } finally {
     await Promise.all([close(proxy), close(rootServer), close(plainServer)]);
     await Promise.all([root.stop(), pc.stop()]);

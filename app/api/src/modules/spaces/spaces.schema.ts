@@ -75,6 +75,22 @@ export interface Space extends SpaceConfig {
   usage: SpaceUsage | null;
 }
 
+/**
+ * A Space as another Cubik answers it. A member reads the Spaces of its Root
+ * through this: what another machine says is checked like any outside input.
+ */
+export const remoteSpaceSchema = spaceConfigSchema.extend({
+  id: spaceIdSchema,
+  state: z.enum(['starting', 'ready', 'stopped', 'failed']),
+  usage: z
+    .object({
+      entries: z.number().nonnegative(),
+      totalBytes: z.number().nonnegative(),
+      availableBytes: z.number().nonnegative(),
+    })
+    .nullable(),
+}) satisfies z.ZodType<Space>;
+
 export interface SpaceOptions {
   hostOs: HostOs;
   /** `false` while this operating system has no location strategy. */
@@ -102,4 +118,5 @@ export type SpaceProblem =
   | 'folder_not_created'
   | 'folder_not_allowed'
   | 'space_not_found'
-  | 'docker_failed';
+  | 'docker_failed'
+  | 'root_answer_invalid';

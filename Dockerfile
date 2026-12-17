@@ -26,6 +26,12 @@ ENV NODE_ENV=production \
     DATA_DIR=/var/lib/cubiculo \
     STORAGE_ROOT=/storage
 
+# restic and rclone make the backups: a short-lived container of this same
+# image runs them over one Space.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates restic rclone \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY --from=build --chown=node:node /app/package.json ./package.json
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist

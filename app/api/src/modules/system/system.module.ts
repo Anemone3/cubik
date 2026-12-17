@@ -18,5 +18,6 @@ import { SystemService } from './system.service.js';
   ],
   controllers: [SystemController],
   providers: [SystemService],
+  exports: [SystemService],
 })
 export class SystemModule {}

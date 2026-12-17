@@ -3,6 +3,7 @@ import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
 
 import { IdentityService } from '../identity/identity.service';
+import type { Caller } from '../network/caller.service';
 import {
   findNode,
   type Tailnet,
@@ -13,6 +14,7 @@ import { RootLinkStore } from './root-link.store';
 import type {
   JoinProblem,
   JoinRoot,
+  LeaveResult,
   RootLinkStatus,
   SetupState,
 } from './setup.schema';
@@ -51,6 +53,7 @@ const STATUS_BY_PROBLEM: Partial<Record<JoinProblem, HttpStatus>> = {
   not_a_cubik_root: HttpStatus.BAD_GATEWAY,
   registration_refused: HttpStatus.BAD_GATEWAY,
   not_a_member: HttpStatus.NOT_FOUND,
+  local_only: HttpStatus.FORBIDDEN,
 };
 
 /** The UI words the failure from `code`; `message` is for whoever debugs it. */
@@ -127,6 +130,45 @@ export class JoinService {
     return this.setupService.getState();
   }
 
+  /**
+   * Undoes the join: this machine stops being a member and can be set up
+   * again, as a Root or as a member of another one. Its own Spaces, their
+   * folders and its Tailscale session are not touched.
+   *
+   * Only from the machine itself: nobody on the private network gets to take
+   * another machine out of its cubicle.
+   *
+   * The Root is asked to take this machine off its devices, but leaving does
+   * not depend on its answer. A Root that is gone for good must not keep its
+   * members.
+   */
+  async leave(caller: Caller): Promise<LeaveResult> {
+    if (caller.via !== 'local') throw new JoinException('local_only');
+
+    const link = this.rootLink.get();
+
+    if (!link) throw new JoinException('not_a_member');
+
+    const removedFromRoot = await this.tailscaleService
+      .requestJson(new URL(`${link.apiUrl}/devices/${link.deviceId}`), {
+        method: 'DELETE',
+      })
+      .then(
+        // Not found means the Root had already taken it off.
+        (response) =>
+          response.status === HttpStatus.NO_CONTENT ||
+          response.status === HttpStatus.NOT_FOUND,
+        () => false,
+      );
+
+    await this.rootLink.clear();
+    this.logger.log(
+      `Left the cubicle at ${link.apiUrl}${removedFromRoot ? '' : ' (the Root was not told)'}`,
+    );
+
+    return { state: this.setupService.getState(), removedFromRoot };
+  }
+
   /** Asks Tailscale and the Root again each time: this is a live answer. */
   async getLink(): Promise<RootLinkStatus> {
     const link = this.rootLink.get();
@@ -155,6 +197,28 @@ export class JoinService {
         : null,
       reachable,
     };
+  }
+
+  /**
+   * Calls the Root this machine joined, at the address the link holds. Only a
+   * member has one, and the address is never the caller's to choose.
+   *
+   * Rejects when the Root does not answer. Any answer of its own resolves,
+   * whatever its status.
+   */
+  async requestRoot(path: string): ReturnType<TailscaleService['requestJson']> {
+    const link = this.rootLink.get();
+
+    if (!link) throw new JoinException('not_a_member');
+
+    const response = await this.call(new URL(`${link.apiUrl}${path}`));
+
+    // The Root's dashboard saying that nothing answered behind it.
+    if (GATEWAY_ERRORS.has(response.status)) {
+      throw new JoinException('root_unreachable');
+    }
+
+    return response;
   }
 
   private async readTailnet(): Promise<Tailnet> {

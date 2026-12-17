@@ -32,7 +32,7 @@ src/
 │   └── shell/              AppShell, sidebar (NavigationRail), submenú, ajustes
 ├── shared/                 sin lógica de negocio; cualquiera puede importarlo
 │   ├── ui/                 design system: Button, Chip, Modal, TextField, Icon…
-│   ├── composables/        usePolling
+│   ├── composables/        useLive, useEvent (canal en vivo) y usePolling
 │   └── lib/                http, resource, storage, sectionRoutes
 └── features/               una carpeta por dominio
     ├── appearance/         paleta, modo claro/oscuro y estilo del sidebar
@@ -43,7 +43,10 @@ src/
     ├── pairing/            Tailscale y QR de enlace
     ├── onboarding/         asistente inicial (rutas, vistas, composable)
     ├── home/               pantalla de inicio
-    └── files/              componentes del explorador de archivos
+    ├── cloud/              respaldo cifrado de los espacios de este equipo en Google Drive:
+    │                       conexión, clave de recuperación, respaldos y programación
+    └── files/              archivos y espacios: modelos, pantalla Archivos (con datos de ejemplo
+                            hasta que el backend liste archivos) y sus componentes
 ```
 
 Dentro de un feature: `*.api.ts` (endpoints y tipos), `*.store.ts` (estado
@@ -63,6 +66,21 @@ todas las carpetas.
    `main.css` (`bg-panel`, `text-fg-muted`, `text-title-md`, `rounded-xl`). Un
    color crudo de Tailwind no cambia con el tema.
 5. **Sin archivos `.css` nuevos.** Todo el estilo va en clases de Tailwind.
+
+## Datos en vivo
+
+La UI no pregunta con un temporizador. Mantiene un WebSocket con el backend
+(`shared/lib/events.ts`, en `/api/events`) y por él llegan dos cosas:
+
+- **Estados de conexión** (`system.status`, `root.link`), con su valor. Se
+  muestran tal como llegan: `useEvent('system.status', system.applyStatus)`.
+- **Avisos de cambio** (`spaces.changed`, `devices.changed`…), sin datos. La
+  pantalla vuelve a leer por HTTP: `useLive(store.load, ['spaces.changed'])`.
+
+`useLive` lee al montar, con cada aviso y al recuperar el canal. Si el canal se
+cae, pregunta cada pocos segundos hasta que vuelva. Lo que cambia algo (crear,
+editar, quitar) sigue siendo una llamada HTTP. `usePolling` queda para lo que
+no tiene evento, como esperar el enlace de inicio de sesión de Tailscale.
 
 ## Añadir una sección al sidebar
 
@@ -87,7 +105,8 @@ bienvenida se elige el rol y cada uno tiene su recorrido
 
 - **Root:** bienvenida, tu cubículo, primer espacio, Tailscale y enlace del
   celular.
-- **Miembro:** bienvenida, unirse a un Root y primer espacio.
+- **Miembro:** bienvenida y unirse a un Root. No crea un espacio en el
+  asistente: ve los del Root en Inicio y en Espacios, y allí crea los suyos.
 
 Una sección del sidebar con `rootOnly` no se muestra en un miembro
 (Dispositivos: la lista la lleva el Root).

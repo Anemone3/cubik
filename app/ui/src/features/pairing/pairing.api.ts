@@ -34,6 +34,11 @@ export interface MachineName {
   dnsName: string | null
   /** `false` where the name cannot be changed from the dashboard. */
   editable: boolean
+  /**
+   * Someone picked the name in the dashboard. Until then the machine carries
+   * the one it was born with, which every install shares.
+   */
+  chosen: boolean
 }
 
 export function getMachineName(): Promise<MachineName> {
