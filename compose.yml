@@ -22,27 +22,71 @@ services:
         # listens on this container's Docker address, not on 127.0.0.1: there
         # the tailnet could reach it and use it to walk into the Docker network.
         PROXY_ADDRESS="$$(hostname -i | cut -d' ' -f1)"
+        ts() { tailscale --socket="$$TS_SOCKET" "$$@"; }
+
+        # The Root asks for this machine's name by writing it to a file here.
+        # That is all it can ask: it reads Tailscale but cannot change it.
+        mkdir -p "$$TS_NAME_DIR" && chown "$$TS_NAME_OWNER" "$$TS_NAME_DIR"
+        # The name asked from the dashboard, or TS_HOSTNAME while there is none.
+        # Anything that is not a plain name is ignored.
+        wanted_name() {
+          name="$$(head -c 64 "$$TS_NAME_DIR/hostname" 2>/dev/null | head -n 1)"
+          case "$$name" in
+            ""|-*|*-|*[!a-z0-9-]*) echo "$$TS_HOSTNAME" ;;
+            *) echo "$$name" ;;
+          esac
+        }
+        # This machine's full name in the tailnet. Empty until it has signed in.
+        dns_name() {
+          ts status --json --peers=false 2>/dev/null | sed -n 's/^ *"DNSName": "\(.*\)\.",*$$/\1/p' | head -n 1
+        }
         (
-          until tailscale --socket="$$TS_SOCKET" status --json >/dev/null 2>&1; do sleep 0.5; done
-          tailscale --socket="$$TS_SOCKET" up --reset --hostname="$$TS_HOSTNAME" --accept-dns=false $${TS_AUTHKEY:+--auth-key="$$TS_AUTHKEY"} || true
-          # Publishes the dashboard to the tailnet with HTTPS. It needs HTTPS
-          # certificates turned on in the tailnet; until someone does, this
-          # keeps asking and the reason shows in this container's log.
-          until tailscale --socket="$$TS_SOCKET" serve --bg --https=443 "$$TS_SERVE_TARGET"; do sleep 30; done
+          until ts status --json >/dev/null 2>&1; do sleep 0.5; done
+          applied="$$(wanted_name)"
+          # In the background: it waits for the sign-in, and the name can be
+          # chosen before that.
+          ( ts up --reset --hostname="$$applied" --accept-dns=false $${TS_AUTHKEY:+--auth-key="$$TS_AUTHKEY"} || true ) &
+          served=""
+          pause=0
+          while :; do
+            name="$$(wanted_name)"
+            if [ "$$name" != "$$applied" ] && ts set --hostname="$$name"; then applied="$$name"; fi
+            # Publishes the dashboard to the tailnet with HTTPS, under this
+            # machine's full name, so it is published again when the name
+            # changes. It needs HTTPS certificates turned on in the tailnet;
+            # until someone does, this keeps asking and the reason shows in
+            # this container's log.
+            dns="$$(dns_name)"
+            if [ -n "$$dns" ] && [ "$$dns" != "$$served" ]; then
+              if [ "$$pause" -gt 0 ]; then
+                pause=$$((pause - 1))
+              else
+                ts serve reset >/dev/null 2>&1 || true
+                if timeout 60 tailscale --socket="$$TS_SOCKET" serve --bg --https=443 "$$TS_SERVE_TARGET"; then served="$$dns"; else pause=15; fi
+              fi
+            fi
+            sleep 2
+          done
         ) &
         exec tailscaled --tun=userspace-networking --statedir="$$TS_STATE_DIR" --socket="$$TS_SOCKET" --outbound-http-proxy-listen="$$PROXY_ADDRESS:1055"
 
     environment:
       TS_AUTHKEY: "${TS_AUTHKEY:-}"
+      # The name until one is chosen in the dashboard, which then wins.
       TS_HOSTNAME: "${TAILSCALE_HOSTNAME:-cubik-root}"
       TS_STATE_DIR: /var/lib/tailscale
       TS_SOCKET: /var/run/tailscale/tailscaled.sock
       # The dashboard's door for the tailnet. See app/ui/nginx.conf.
       TS_SERVE_TARGET: http://ui:8081
+      # Where the Root leaves the name it asks for, and the user the Root runs
+      # as, who has to be able to write there.
+      TS_NAME_DIR: /var/lib/cubik-machine
+      TS_NAME_OWNER: "1000:1000"
 
     volumes:
       - tailscale-state:/var/lib/tailscale
       - tailscale-socket:/var/run/tailscale
+      - machine-name:/var/lib/cubik-machine
 
     healthcheck:
       test: ["CMD-SHELL", "tailscale --socket=\"$$TS_SOCKET\" status --json --peers=false >/dev/null"]
@@ -103,11 +147,14 @@ services:
       TAILSCALE_SOCKET: /var/run/tailscale/tailscaled.sock
       TAILNET_PROXY_URL: http://tailscale:1055
       TAILSCALE_TIMEOUT_MS: "${TAILSCALE_TIMEOUT_MS:-5000}"
+      # Where the Root asks for this machine's name. The Tailscale container
+      # reads it from the same volume.
+      TAILSCALE_NAME_FILE: /var/lib/cubik-machine/hostname
       # Who a caller is counts only when the request comes from the dashboard's
       # nginx, on the door Tailscale Serve uses.
       TRUSTED_GATEWAY_HOST: ui
+      # The log level until one is chosen in the dashboard, which then wins.
       LOG_LEVEL: "${LOG_LEVEL:-info}"
-      TZ: "${TZ:-UTC}"
       DOCKER_API_URL: http://docker-proxy:2375
       SPACE_IMAGE: ${CUBIK_IMAGE:-cubik-root:local}
       SPACE_NETWORK: ${CUBIK_SPACES_NETWORK:-cubik-spaces}
@@ -124,6 +171,7 @@ services:
       # Root identity and SQLite stay together in this Docker-managed volume.
       - app-data:/var/lib/cubiculo
       - tailscale-socket:/var/run/tailscale
+      - machine-name:/var/lib/cubik-machine
       # The Root's own working room: cache and files in transit. The files
       # people keep live in the folders of the Spaces, not here, so nothing of
       # the machine has to be mounted for the Root to start.
@@ -164,5 +212,7 @@ networks:
 volumes:
   app-data:
   root-storage:
+  # The name this machine asks Tailscale for, chosen in the dashboard.
+  machine-name:
   tailscale-state:
   tailscale-socket:

@@ -1,4 +1,4 @@
-import { apiUrl, getJson } from '@/shared/lib/http'
+import { apiUrl, getJson, putJson } from '@/shared/lib/http'
 
 /** What the QR encodes: everything a phone needs to reach this Root. */
 export interface PairingPayload {
@@ -21,6 +21,28 @@ export function getPairingPayload(): Promise<PairingPayload> {
 export async function getTailscaleLoginUrl(): Promise<string | null> {
   const { loginUrl } = await getJson<{ loginUrl: string | null }>('/setup/tailscale/login')
   return loginUrl
+}
+
+/** How this machine is called in the private Tailscale network. */
+export interface MachineName {
+  /** The name asked of Tailscale. `null` when Tailscale cannot be asked. */
+  name: string | null
+  /**
+   * The full name in the network, once connected. Tailscale adds a number to a
+   * name another machine already has, so it can differ from `name`.
+   */
+  dnsName: string | null
+  /** `false` where the name cannot be changed from the dashboard. */
+  editable: boolean
+}
+
+export function getMachineName(): Promise<MachineName> {
+  return getJson<MachineName>('/setup/tailscale/name')
+}
+
+/** Answers once Tailscale has the name. Only works when called at the machine. */
+export function setMachineName(name: string): Promise<MachineName> {
+  return putJson<MachineName>('/setup/tailscale/name', { name })
 }
 
 /**

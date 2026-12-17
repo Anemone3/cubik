@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
-import { TailscaleLink } from '@/features/pairing'
+import { TailscaleLink, TailscaleName } from '@/features/pairing'
 import { joinProblemOf, RootLinkCard, useSetupStore } from '@/features/setup'
 import { useSystemStore } from '@/features/system'
 import Alert from '@/shared/ui/Alert.vue'
@@ -33,7 +33,11 @@ async function join(): Promise<void> {
   error.value = null
 
   try {
-    await setup.join({ rootUrl: rootUrl.value.trim(), deviceName: deviceName.value.trim() })
+    await setup.join({
+      rootUrl: rootUrl.value.trim(),
+      // The Root lists a device under at most 60 characters.
+      deviceName: deviceName.value.trim().slice(0, 60),
+    })
     // The rail and the home screen now belong to the cubicle that was joined.
     await system.refresh()
   } catch (failure) {
@@ -57,13 +61,23 @@ async function join(): Promise<void> {
 
     <div v-else class="flex flex-col gap-8">
       <div class="flex flex-col gap-3">
-        <h2 class="text-title-sm text-fg">1. Conecta este equipo a Tailscale</h2>
+        <h2 class="text-title-sm text-fg">1. Ponle nombre a este equipo</h2>
+        <!-- One name for both places: Tailscale, and the Root's list of devices. -->
+        <TailscaleName
+          v-model="deviceName"
+          :state="system.tailscale"
+          fixed-hint="Así aparecerá en la lista de dispositivos del Root."
+        />
+      </div>
+
+      <div class="flex flex-col gap-3">
+        <h2 class="text-title-sm text-fg">2. Conecta este equipo a Tailscale</h2>
         <TailscaleLink :state="system.tailscale" />
         <p class="text-body-sm text-fg-subtle">Usa la misma cuenta de Tailscale que el Root.</p>
       </div>
 
       <form class="flex flex-col gap-6" @submit.prevent="join">
-        <h2 class="text-title-sm text-fg">2. Indica dónde está el Root</h2>
+        <h2 class="text-title-sm text-fg">3. Indica dónde está el Root</h2>
 
         <fieldset :disabled="!isConnected || isJoining" class="flex flex-col gap-6">
           <TextField
@@ -71,12 +85,6 @@ async function join(): Promise<void> {
             label="Nombre del Root en Tailscale"
             placeholder="cubik-root"
             hint="El nombre con el que aparece en tu lista de equipos de Tailscale. También sirve su dirección completa."
-          />
-          <TextField
-            v-model="deviceName"
-            label="Nombre de este equipo"
-            placeholder="PC de Ana"
-            hint="Así aparecerá en la lista de dispositivos del Root."
           />
         </fieldset>
 

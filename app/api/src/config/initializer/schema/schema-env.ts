@@ -49,6 +49,19 @@ const TAILSCALE_ENVS = {
 
   TAILSCALE_TIMEOUT_MS: z.coerce.number().int().positive().default(5000),
 
+  // File where the Root writes the name it wants for this machine. The Root
+  // can only read Tailscale; the Tailscale container reads this file and
+  // applies it. Empty means nobody does, so the name cannot be changed from
+  // the dashboard. That is the right answer outside Docker.
+  TAILSCALE_NAME_FILE: z
+    .string()
+    .trim()
+    .default('')
+    .refine(
+      (value) => value === '' || isAbsolute(value),
+      'TAILSCALE_NAME_FILE must be an absolute path',
+    ),
+
   // Host the Root accepts Tailscale's identity headers from: the dashboard's
   // nginx, the only thing Tailscale Serve reaches. Empty means no one, so every
   // caller counts as local. That is the right answer outside Docker.

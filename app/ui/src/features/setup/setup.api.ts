@@ -1,4 +1,4 @@
-import { getJson, postJson } from '@/shared/lib/http'
+import { getJson, postJson, putJson } from '@/shared/lib/http'
 
 export interface SetupState {
   /** `ready` once the cubicle has an owner, or this machine has joined one. */
@@ -45,6 +45,11 @@ export function getSetupState(): Promise<SetupState> {
 /** Works once. The Root answers 409 when the cubicle already has an owner. */
 export function configureCubicle(input: ConfigureCubicle): Promise<SetupState> {
   return postJson<SetupState>('/setup/cubicle', input)
+}
+
+/** Changes the names of a configured cubicle. Only a Root accepts it. */
+export function renameCubicle(input: ConfigureCubicle): Promise<SetupState> {
+  return putJson<SetupState>('/setup/cubicle', input)
 }
 
 /** Works once. Makes this machine a member of the cubicle at `rootUrl`. */

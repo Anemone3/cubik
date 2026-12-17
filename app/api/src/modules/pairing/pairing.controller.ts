@@ -1,9 +1,31 @@
-import { Controller, Get, Header, StreamableFile } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Header,
+  Put,
+  Req,
+  StandardSchemaValidationPipe,
+  StreamableFile,
+  UsePipes,
+} from '@nestjs/common';
+
+import { CallerService, type CallerSource } from '../network/caller.service';
+import {
+  machineNameSchema,
+  type SetMachineName,
+} from '../network/tailscale/machine-name';
+import { MachineNameService } from '../network/tailscale/machine-name.service';
 import { PairingService } from './pairing.service.js';
 
 @Controller('setup')
+@UsePipes(new StandardSchemaValidationPipe())
 export class PairingController {
-  constructor(private readonly pairingService: PairingService) {}
+  constructor(
+    private readonly pairingService: PairingService,
+    private readonly machineNameService: MachineNameService,
+    private readonly callerService: CallerService,
+  ) {}
 
   @Get('connection')
   @Header('Cache-Control', 'no-store')
@@ -15,6 +37,26 @@ export class PairingController {
   @Header('Cache-Control', 'no-store')
   getTailscaleLogin() {
     return this.pairingService.getTailscaleLogin();
+  }
+
+  /** How this machine is called in the tailnet. */
+  @Get('tailscale/name')
+  @Header('Cache-Control', 'no-store')
+  getMachineName() {
+    return this.machineNameService.get();
+  }
+
+  /** Changes it. Only from this machine, and it answers once Tailscale has it. */
+  @Put('tailscale/name')
+  @Header('Cache-Control', 'no-store')
+  async setMachineName(
+    @Req() request: CallerSource,
+    @Body({ schema: machineNameSchema }) input: SetMachineName,
+  ) {
+    return this.machineNameService.set(
+      input.name,
+      await this.callerService.resolve(request),
+    );
   }
 
   @Get('qr.png')

@@ -18,3 +18,8 @@ export const tailscaleStatusSchema = z.object({
 });
 
 export type TailscaleStatus = z.infer<typeof tailscaleStatusSchema>;
+
+/** What LocalAPI answers to `prefs`. Only the name asked for this machine. */
+export const tailscalePrefsSchema = z.object({
+  Hostname: z.string().optional(),
+});

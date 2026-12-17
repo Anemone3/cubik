@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { TailscaleLink } from '@/features/pairing'
+import { TailscaleLink, TailscaleName } from '@/features/pairing'
 import { useSystemStore } from '@/features/system'
 
 const system = useSystemStore()
@@ -13,7 +13,12 @@ const system = useSystemStore()
       cualquier lugar, sin exponerlo a Internet.
     </p>
 
-    <TailscaleLink :state="system.tailscale" :https="system.tailnetHttps" />
+    <div class="flex flex-col gap-8">
+      <!-- First: the machine signs in under the name it has by then. -->
+      <TailscaleName :state="system.tailscale" />
+
+      <TailscaleLink :state="system.tailscale" :https="system.tailnetHttps" />
+    </div>
 
     <p class="mt-6 text-body-sm text-fg-subtle">
       ¿Aún no tienes cuenta? Puedes crearla gratis al iniciar sesión. Si prefieres hacerlo después,

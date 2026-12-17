@@ -1,17 +1,20 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { useRouter } from 'vue-router'
 
 import { AppearancePanel } from '@/features/appearance'
 import Icon from '@/shared/ui/Icon.vue'
 import { ICON } from '@/shared/ui/icons'
 
-defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: [] }>()
+
+const router = useRouter()
 
 type OptionId = 'settings' | 'appearance'
 
 /** `available: false` is a planned destination: the row shows, disabled. */
 const OPTIONS: { id: OptionId; label: string; iconPath: string; available: boolean }[] = [
-  { id: 'settings', label: 'Ajustes', iconPath: ICON.settings, available: false },
+  { id: 'settings', label: 'Ajustes', iconPath: ICON.settings, available: true },
   { id: 'appearance', label: 'Apariencia', iconPath: ICON.palette, available: true },
 ]
 
@@ -22,7 +25,14 @@ const OPTIONS: { id: OptionId; label: string; iconPath: string; available: boole
 const page = ref<'menu' | 'appearance'>('menu')
 
 function select(id: OptionId): void {
-  if (id === 'appearance') page.value = 'appearance'
+  if (id === 'appearance') {
+    page.value = 'appearance'
+    return
+  }
+
+  // Settings is a page of its own: the menu has done its part.
+  emit('close')
+  void router.push({ name: 'settings' })
 }
 </script>
 

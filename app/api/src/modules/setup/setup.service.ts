@@ -1,7 +1,7 @@
 import { ConflictException, Injectable } from '@nestjs/common';
 import { InjectDrizzle } from '@nestjs/drizzle';
 
-import { asc } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
 import type { Database } from '../../db/database';
@@ -68,6 +68,29 @@ export class SetupService {
         displayName: input.ownerName,
         createdAt: Date.now(),
       })
+      .run();
+
+    return this.getState();
+  }
+
+  /**
+   * Changes how the cubicle and its owner are called. Only on a Root that is
+   * already configured: a member shows the name its Root has, and a cubicle
+   * without an owner is named by `configure`.
+   */
+  async rename(input: ConfigureCubicle): Promise<SetupState> {
+    const owner = this.rootLink.get() ? undefined : this.findOwner();
+
+    if (!owner) {
+      throw new ConflictException('Only a configured Root can be renamed');
+    }
+
+    await this.identityService.setName(input.cubicleName);
+
+    this.database
+      .update(users)
+      .set({ displayName: input.ownerName })
+      .where(eq(users.id, owner.id))
       .run();
 
     return this.getState();

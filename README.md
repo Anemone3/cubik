@@ -44,21 +44,24 @@ entonces en los registros públicos de certificados; su contenido no.
 
 ### Unir otra computadora a un Root
 
-1. Instala Cubik en esa computadora con los mismos pasos. Antes de arrancar,
-   crea un archivo `.env` con un nombre propio para ella en Tailscale. Sin él
-   las dos se llamarían `cubik-root`:
-
-   ```sh
-   TAILSCALE_HOSTNAME=cubik-pc-ana
-   ```
-
-2. En el asistente elige «Unirme a un cubículo» e inicia sesión en Tailscale con
-   la misma cuenta que el Root.
-3. Escribe el nombre del Root en tu red de Tailscale, por ejemplo `cubik-root`.
+1. Instala Cubik en esa computadora con los mismos pasos. No hace falta ningún
+   archivo `.env`.
+2. En el asistente elige «Unirme a un cubículo» y ponle nombre al equipo, por
+   ejemplo «Laptop de Ana». Con ese nombre aparece en Tailscale
+   (`laptop-de-ana`) y en la lista de dispositivos del Root. Hazlo antes de
+   iniciar sesión: sin un nombre propio se llamaría `cubik-root`, igual que el
+   Root, y Tailscale le añadiría un número.
+3. Inicia sesión en Tailscale con la misma cuenta que el Root.
+4. Escribe el nombre del Root en tu red de Tailscale, por ejemplo `cubik-root`.
    También sirve su dirección completa (`https://cubik-root.tu-red.ts.net`).
    Cubik comprueba que ese nombre sea un equipo conectado a tu red de Tailscale
    y que en él haya un Root; si no, no envía nada. La computadora aparece
    entonces en «Dispositivos» del Root.
+
+El nombre del equipo solo se cambia desde el propio equipo, en
+`http://localhost:8080`. En un Root también se elige en el asistente, en el paso
+de Tailscale. Cambiarlo después de conectar cambia la dirección `https://` del
+equipo: los que ya se unieron a ese Root tendrían que unirse otra vez.
 
 ### Root en un servidor sin pantalla
 
@@ -115,8 +118,25 @@ Con `make` hay atajos que hacen lo mismo: `make up`, `make down` y `make clean`.
 
 ### Qué se pone en marcha
 
-No hace falta crear `.env`; cópialo desde `.env.example` solo si quieres cambiar
-puertos o el nombre del equipo en Tailscale.
+No hace falta crear `.env`. Lo que una persona cambia normalmente está en el
+dashboard, en **Ajustes**: el nombre de este equipo en Tailscale, el nombre del
+cubículo y de su propietario, y cuánto detalle se escribe en el registro. Ahí
+también se ven las carpetas permitidas para los espacios.
+
+En `.env` queda solo lo que hay que saber antes de que exista el dashboard, o
+lo que el dashboard no debe poder cambiar. Cópialo desde `.env.example` para:
+
+- **Cambiar los puertos** de este equipo (`LOCAL_UI_PORT`, `LOCAL_HTTP_PORT`).
+- **Un servidor sin pantalla**, que entra a Tailscale antes de que alguien abra
+  el dashboard: `TS_AUTHKEY` y, si quieres, `TAILSCALE_HOSTNAME`. El nombre
+  elegido en el dashboard manda sobre ese.
+- **Las carpetas permitidas** para los espacios (`SPACE_ALLOWED_ROOTS`). Es el
+  límite de lo que Cubik alcanza en el equipo, así que Cubik no puede ampliarlo
+  por sí mismo.
+
+Tres variables ya no están en el ejemplo, pero siguen funcionando si alguien
+las pone: `LOG_LEVEL` (vale hasta que se elija un nivel en Ajustes),
+`TAILSCALE_TIMEOUT_MS` y `CUBIK_HOST_OS`. Las horas del registro están en UTC.
 
 | Servicio | Qué hace | Dirección |
 | --- | --- | --- |

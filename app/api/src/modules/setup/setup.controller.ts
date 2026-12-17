@@ -4,6 +4,7 @@ import {
   Get,
   Header,
   Post,
+  Put,
   StandardSchemaValidationPipe,
   UsePipes,
 } from '@nestjs/common';
@@ -36,6 +37,13 @@ export class SetupController {
   @Header('Cache-Control', 'no-store')
   configure(@Body({ schema: configureCubicleSchema }) input: ConfigureCubicle) {
     return this.setupService.configure(input);
+  }
+
+  /** Changes the names of a cubicle that is already configured. */
+  @Put('cubicle')
+  @Header('Cache-Control', 'no-store')
+  rename(@Body({ schema: configureCubicleSchema }) input: ConfigureCubicle) {
+    return this.setupService.rename(input);
   }
 
   /** This machine becomes a member of the cubicle of a Root somewhere else. */

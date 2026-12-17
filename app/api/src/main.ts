@@ -9,6 +9,7 @@ import {
   InitializerConfigService,
   resolveNestLogLevels,
 } from './config/initializer/initializer.config';
+import { SettingsService } from './modules/settings/settings.service';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestFastifyApplication>(
@@ -20,7 +21,8 @@ async function bootstrap() {
 
   const host = config.get('HOST', { infer: true });
   const port = config.get('PORT', { infer: true });
-  const logLevel = config.get('LOG_LEVEL', { infer: true });
+  // The level chosen in the dashboard, or the environment's until one is.
+  const { logLevel } = app.get(SettingsService).get();
 
   app.useLogger(resolveNestLogLevels(logLevel));
   app.enableShutdownHooks();

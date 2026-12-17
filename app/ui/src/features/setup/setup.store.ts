@@ -7,6 +7,7 @@ import {
   configureCubicle,
   getSetupState,
   joinRoot,
+  renameCubicle,
   type ConfigureCubicle,
   type JoinRoot,
   type SetupState,
@@ -41,10 +42,15 @@ export const useSetupStore = defineStore('setup', () => {
     state.value = Resource.success(await configureCubicle(input))
   }
 
+  /** Throws when the Root refuses, so the caller can word the failure. */
+  async function rename(input: ConfigureCubicle): Promise<void> {
+    state.value = Resource.success(await renameCubicle(input))
+  }
+
   /** Throws when the join is refused, so the caller can word the failure. */
   async function join(input: JoinRoot): Promise<void> {
     state.value = Resource.success(await joinRoot(input))
   }
 
-  return { state, isConfigured, isMember, load, ensureLoaded, configure, join }
+  return { state, isConfigured, isMember, load, ensureLoaded, configure, rename, join }
 })

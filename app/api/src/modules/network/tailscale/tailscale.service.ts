@@ -9,6 +9,7 @@ import { request as secureRequest } from 'node:https';
 import { connect as connectTls } from 'node:tls';
 
 import {
+  tailscalePrefsSchema,
   tailscaleStatusSchema,
   type TailscaleStatus,
 } from './tailscale.schema';
@@ -34,6 +35,24 @@ export class TailscaleService {
       const response = await this.request('/localapi/v0/status?peers=false');
 
       return tailscaleStatusSchema.parse(response);
+    } catch (error) {
+      this.logger.warn(error instanceof Error ? error.message : String(error));
+
+      throw new ServiceUnavailableException('Tailscale is unavailable');
+    }
+  }
+
+  /**
+   * The name this machine asked Tailscale for. It is a preference, so it is
+   * known before signing in too. `null` when none was asked.
+   */
+  async getHostname(): Promise<string | null> {
+    try {
+      const prefs = tailscalePrefsSchema.parse(
+        await this.request('/localapi/v0/prefs'),
+      );
+
+      return prefs.Hostname?.trim() || null;
     } catch (error) {
       this.logger.warn(error instanceof Error ? error.message : String(error));
 
