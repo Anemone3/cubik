@@ -1,5 +1,12 @@
+data
 storage
 node_modules
 .env
 dist
 .vscode
+*.tsbuildinfo
+identity.json
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.kiro

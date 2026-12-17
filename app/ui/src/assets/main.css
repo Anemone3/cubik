@@ -1,0 +1,228 @@
+@import 'tailwindcss';
+
+/*
+ * Design tokens. This is the only stylesheet in the app: components consume
+ * these through Tailwind utilities (`bg-panel`, `text-title-md`, `rounded-xl`)
+ * and never hold raw values.
+ *
+ * Colour has two owners that never overlap:
+ *
+ *   data-mode  owns the neutral ramp: surfaces, ink, the rail. Light or dark.
+ *   data-theme owns the accent ramp: the brand colour and the lines drawn
+ *              with it. Identical in both modes.
+ *
+ * Roles come in pairs, a surface and the ink that sits on it, so contrast is
+ * decided once here instead of per component.
+ *
+ * The values in `@theme` are light + purple, the frame painted before JS runs.
+ */
+@theme {
+  /* Owned by data-mode */
+  --color-canvas: #e2e2e4;
+  --color-panel: #fafafa;
+  --color-surface: #efeff1;
+  --color-fg: #18181b;
+  --color-fg-muted: #52525b;
+  --color-fg-subtle: #82828c;
+  --color-rail: #18181b;
+  --color-rail-hover: #27272a;
+  --color-rail-active: #3a3a40;
+  --color-on-rail: #f4f4f5;
+  --color-on-rail-muted: #8a8a94;
+
+  /* Status is not a palette role: a red that drifts with the brand stops
+     reading as "wrong". The mode still states it, because a pale container
+     that works on a white panel is a glare on a near-black one. */
+  --color-error: #b91c1c;
+  --color-error-container: #fef2f2;
+  --color-error-line: #fecaca;
+
+  /* Owned by data-theme */
+  --color-accent: #d3bcf7;
+  --color-on-accent: #1a1024;
+  --color-line: #d2c4e6;
+  --color-line-subtle: #e7ddf3;
+
+  /* Shape scale. Overrides Tailwind's radii so there is only one scale. */
+  --radius-xs: 0.25rem;
+  --radius-sm: 0.5rem;
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
+  --radius-xl: 1.75rem;
+  --radius-2xl: 2rem;
+  --radius-3xl: 3rem;
+
+  /* Type scale. The family stays on the system stack: no font files to ship. */
+  --font-sans: 'Roboto Flex', 'Roboto', ui-sans-serif, system-ui, sans-serif;
+
+  --text-display-lg: 3.5625rem;
+  --text-display-lg--line-height: 4rem;
+  --text-display-lg--letter-spacing: -0.25px;
+  --text-display-lg--font-weight: 400;
+
+  --text-display-md: 2.8125rem;
+  --text-display-md--line-height: 3.25rem;
+  --text-display-md--font-weight: 400;
+
+  --text-display-sm: 2.25rem;
+  --text-display-sm--line-height: 2.75rem;
+  --text-display-sm--font-weight: 400;
+
+  --text-headline-lg: 2rem;
+  --text-headline-lg--line-height: 2.5rem;
+  --text-headline-lg--font-weight: 400;
+
+  --text-headline-md: 1.75rem;
+  --text-headline-md--line-height: 2.25rem;
+  --text-headline-md--font-weight: 400;
+
+  --text-headline-sm: 1.5rem;
+  --text-headline-sm--line-height: 2rem;
+  --text-headline-sm--font-weight: 400;
+
+  --text-title-lg: 1.375rem;
+  --text-title-lg--line-height: 1.75rem;
+  --text-title-lg--font-weight: 400;
+
+  --text-title-md: 1rem;
+  --text-title-md--line-height: 1.5rem;
+  --text-title-md--letter-spacing: 0.15px;
+  --text-title-md--font-weight: 500;
+
+  --text-title-sm: 0.875rem;
+  --text-title-sm--line-height: 1.25rem;
+  --text-title-sm--letter-spacing: 0.1px;
+  --text-title-sm--font-weight: 500;
+
+  --text-body-lg: 1rem;
+  --text-body-lg--line-height: 1.5rem;
+  --text-body-lg--letter-spacing: 0.5px;
+  --text-body-lg--font-weight: 400;
+
+  --text-body-md: 0.875rem;
+  --text-body-md--line-height: 1.25rem;
+  --text-body-md--letter-spacing: 0.25px;
+  --text-body-md--font-weight: 400;
+
+  --text-body-sm: 0.75rem;
+  --text-body-sm--line-height: 1rem;
+  --text-body-sm--letter-spacing: 0.4px;
+  --text-body-sm--font-weight: 400;
+
+  --text-label-lg: 0.875rem;
+  --text-label-lg--line-height: 1.25rem;
+  --text-label-lg--letter-spacing: 0.1px;
+  --text-label-lg--font-weight: 500;
+
+  --text-label-md: 0.75rem;
+  --text-label-md--line-height: 1rem;
+  --text-label-md--letter-spacing: 0.5px;
+  --text-label-md--font-weight: 500;
+
+  --text-label-sm: 0.6875rem;
+  --text-label-sm--line-height: 1rem;
+  --text-label-sm--letter-spacing: 0.5px;
+  --text-label-sm--font-weight: 500;
+}
+
+/*
+ * Selected by attribute alone, so a swatch can carry its own `data-theme` and
+ * preview a palette without touching the document.
+ */
+[data-mode='light'] {
+  --color-canvas: #e2e2e4;
+  --color-panel: #fafafa;
+  --color-surface: #efeff1;
+  --color-fg: #18181b;
+  --color-fg-muted: #52525b;
+  --color-fg-subtle: #82828c;
+  --color-rail: #18181b;
+  --color-rail-hover: #27272a;
+  --color-rail-active: #3a3a40;
+  --color-on-rail: #f4f4f5;
+  --color-on-rail-muted: #8a8a94;
+  --color-error: #b91c1c;
+  --color-error-container: #fef2f2;
+  --color-error-line: #fecaca;
+}
+
+[data-mode='dark'] {
+  --color-canvas: #08080a;
+  --color-panel: #0e0e11;
+  --color-surface: #17171a;
+  --color-fg: #f0f0f2;
+  --color-fg-muted: #a1a1a8;
+  --color-fg-subtle: #71717a;
+  --color-rail: #131316;
+  --color-rail-hover: #212126;
+  --color-rail-active: #2f2f36;
+  --color-on-rail: #f0f0f2;
+  --color-on-rail-muted: #8a8a94;
+  /* Inverted: the ink is the pale one and the container is the dark one. */
+  --color-error: #fca5a5;
+  --color-error-container: #2a1316;
+  --color-error-line: #4c1d21;
+}
+
+[data-theme='purple'] {
+  --color-accent: #d3bcf7;
+  --color-on-accent: #1a1024;
+  --color-line: #d2c4e6;
+  --color-line-subtle: #e7ddf3;
+}
+
+/* The one palette whose accent is dark, so its ink inverts. */
+[data-theme='deep-purple'] {
+  --color-accent: #3e1259;
+  --color-on-accent: #f3ecf8;
+  --color-line: #cbbcd8;
+  --color-line-subtle: #e4dbeb;
+}
+
+[data-theme='amber'] {
+  --color-accent: #f5c451;
+  --color-on-accent: #1f1704;
+  --color-line: #ddcaa4;
+  --color-line-subtle: #efe4cd;
+}
+
+[data-theme='rose'] {
+  --color-accent: #f3b3d7;
+  --color-on-accent: #1d1016;
+  --color-line: #e0c2d3;
+  --color-line-subtle: #efdce7;
+}
+
+[data-theme='teal'] {
+  --color-accent: #a6e7d3;
+  --color-on-accent: #0f1d1a;
+  --color-line: #b9d9cd;
+  --color-line-subtle: #d8ebe3;
+}
+
+/* Lines belong to the palette but must survive both modes: [a][b] outranks
+   both single-attribute blocks without any ordering tricks. */
+[data-theme='purple'][data-mode='dark'] {
+  --color-line: #332742;
+  --color-line-subtle: #241b2f;
+}
+
+[data-theme='deep-purple'][data-mode='dark'] {
+  --color-line: #3a2447;
+  --color-line-subtle: #2a1a33;
+}
+
+[data-theme='amber'][data-mode='dark'] {
+  --color-line: #3d3116;
+  --color-line-subtle: #2a2210;
+}
+
+[data-theme='rose'][data-mode='dark'] {
+  --color-line: #3b2732;
+  --color-line-subtle: #291a22;
+}
+
+[data-theme='teal'][data-mode='dark'] {
+  --color-line: #223a33;
+  --color-line-subtle: #182a25;
+}

@@ -5,5 +5,10 @@
 **/.env
 **/.env.*
 **/*.log
-storage
-tmp
+**/data
+**/storage
+**/tmp
+**/identity.json
+**/*.sqlite
+**/*.sqlite-shm
+**/*.sqlite-wal

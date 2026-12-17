@@ -1,11 +1,24 @@
 import { Module } from '@nestjs/common';
-import { AppController } from './app.controller.js';
-import { AppService } from './app.service.js';
-import { PairingModule } from './pairing/pairing.module.js';
+
+import { InitializerModule } from './config/initializer/initializer.module';
+import { DatabaseModule } from './db/database.module';
+import { DevicesModule } from './modules/devices/devices.module';
+import { IdentityModule } from './modules/identity/identity.module';
+import { PairingModule } from './modules/pairing/pairing.module';
+import { SetupModule } from './modules/setup/setup.module';
+import { SpacesModule } from './modules/spaces/spaces.module';
+import { SystemModule } from './modules/system/system.module.js';
 
 @Module({
-  imports: [PairingModule],
-  controllers: [AppController],
-  providers: [AppService],
+  imports: [
+    InitializerModule,
+    DatabaseModule,
+    IdentityModule,
+    SystemModule,
+    SetupModule,
+    SpacesModule,
+    DevicesModule,
+    PairingModule,
+  ],
 })
 export class AppModule {}
