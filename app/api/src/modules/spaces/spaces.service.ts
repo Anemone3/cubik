@@ -66,6 +66,10 @@ export class SpaceException extends HttpException {
   ) {
     super({ code, message }, STATUS_BY_PROBLEM[code] ?? HttpStatus.BAD_REQUEST);
   }
+
+  get canTryCreatingFolder(): boolean {
+    return this.code === 'folder_missing' || this.code === 'folder_unavailable';
+  }
 }
 
 @Injectable()
@@ -159,7 +163,7 @@ export class SpacesService implements OnApplicationBootstrap {
     } catch (error) {
       const problem = this.translate(error);
 
-      if (problem.code !== 'folder_missing' || !createFolder) throw problem;
+      if (!createFolder || !problem.canTryCreatingFolder) throw problem;
 
       await this.createFolder(strategy, location.source, name);
 
@@ -169,7 +173,15 @@ export class SpacesService implements OnApplicationBootstrap {
           this.containerSpec(config, location.source, { folderCreated: true }),
         );
       } catch (retryError) {
-        throw this.translate(retryError);
+        const retry = this.translate(retryError);
+        // The helper already created the folder. Don't offer creation again.
+        if (retry.code === 'folder_unavailable') {
+          throw new SpaceException('folder_not_allowed', retry.message);
+        }
+        if (retry.code === 'folder_missing') {
+          throw new SpaceException('folder_not_created', retry.message);
+        }
+        throw retry;
       }
     }
 
@@ -309,6 +321,7 @@ export class SpacesService implements OnApplicationBootstrap {
     source: string,
     name: string,
   ): Promise<void> {
+    let unavailable = false;
     for (
       let base = strategy.creationBase(source);
       base !== null;
@@ -324,9 +337,9 @@ export class SpacesService implements OnApplicationBootstrap {
       } catch (error) {
         const problem = this.translate(error);
 
-        // This level does not exist either: try from one higher.
-        if (problem.code === 'folder_missing') continue;
-        throw problem;
+        if (!problem.canTryCreatingFolder) throw problem;
+        if (problem.code === 'folder_unavailable') unavailable = true;
+        continue;
       }
 
       try {
@@ -348,7 +361,9 @@ export class SpacesService implements OnApplicationBootstrap {
     }
 
     // Nothing Cubik may mount exists above it.
-    throw new SpaceException('folder_not_created');
+    throw new SpaceException(
+      unavailable ? 'folder_not_allowed' : 'folder_not_created',
+    );
   }
 
   private async waitForExit(name: string): Promise<number> {
@@ -559,6 +574,14 @@ export class SpacesService implements OnApplicationBootstrap {
     }
     if (/bind source path does not exist/i.test(error.message)) {
       return new SpaceException('folder_missing', error.message);
+    }
+    // Docker Desktop also reports this for a missing Windows directory.
+    // Only a successful mkdir and a second mount can distinguish the cases.
+    if (
+      this.strategy?.hostOs === 'windows' &&
+      /the path ".+" is not shared from the host/i.test(error.message)
+    ) {
+      return new SpaceException('folder_unavailable', error.message);
     }
 
     return new SpaceException('docker_failed', error.message);

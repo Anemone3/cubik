@@ -281,20 +281,24 @@ Cómo funciona:
   contenido. macOS aún no tiene estrategia y la UI lo indica.
   - **Linux:** una carpeta con ruta absoluta. Docker monta esa misma ruta.
   - **Windows:** una carpeta escrita como `C:\Users\Ana\Cubik`. Docker Desktop
-    expone los discos dentro de `SPACE_WINDOWS_DISKS_ROOT` (con WSL 2,
-    `/run/desktop/mnt/host`), así que se monta
-    `/run/desktop/mnt/host/c/Users/Ana/Cubik`. La traducción está probada
-    simulando esa carpeta en Linux; falta probarla en un Windows real.
+    expone los discos dentro de `SPACE_WINDOWS_DISKS_ROOT`. El valor por
+    defecto es `/run/desktop/mnt/host`. Si tu instalación usa `/host_mnt`,
+    establece `SPACE_WINDOWS_DISKS_ROOT=/host_mnt` en `.env` y sustituye
+    el prefijo anterior en `SPACE_ALLOWED_ROOTS` conservando las restricciones
+    de cada ruta. Ejecuta `docker compose up -d docker-proxy app` para aplicar
+    el cambio. En ese caso Docker monta `/host_mnt/c/Users/Ana/Cubik`.
 - **Carpetas permitidas.** Docker solo monta dentro de `SPACE_ALLOWED_ROOTS`
   (por defecto `/home`, `/mnt`, `/media`, `/run/media` y los discos de
   Windows). Nunca un home o un perfil completo, un disco entero ni carpetas
   ocultas; en Windows tampoco las del sistema (`Windows`, `Program Files`,
   `ProgramData`) ni `AppData`.
-- **Crear la carpeta.** Si no existe, `POST /spaces` responde `folder_missing`
-  y la UI ofrece crearla; se repite la llamada con `createFolder: true`. Docker
-  la crearía a nombre de root, así que la crea un contenedor de un solo uso
-  (`node dist/space/create-folder.js`) que monta la carpeta existente más
-  cercana, cambia a su dueño y sale.
+- **Crear la carpeta.** Marca «Crear la carpeta si no existe» al crear el
+  espacio o confirma su creación cuando Cubik lo pregunte. Ambos flujos
+  envían `createFolder: true` a `POST /spaces`. Un contenedor de un solo uso
+  monta la carpeta superior permitida más cercana que exista, adopta el
+  usuario de su dueño y crea las subcarpetas necesarias. Docker Desktop puede
+  indicar que una carpeta inexistente no está compartida. Si el montaje sigue
+  fallando tras crearla, revisa las carpetas compartidas en Docker Desktop.
 - **Límites.** Tipos de archivo, espacio máximo, cantidad de archivos y tamaño
   por archivo se guardan al crear el espacio. Se aplicarán al subir archivos,
   que todavía no existe.

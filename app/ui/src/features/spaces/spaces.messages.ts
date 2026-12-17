@@ -42,6 +42,10 @@ const PROBLEMS: Record<string, string> = {
 
 // Where Windows needs other words: its paths are written differently.
 const WINDOWS_PROBLEMS: Record<string, string> = {
+  folder_unavailable:
+    'Docker no encuentra la carpeta o no tiene acceso. Si no existe, Cubik puede crearla por ti.',
+  folder_not_allowed:
+    'Docker no puede acceder a la carpeta. Revisa las carpetas compartidas en Docker Desktop y las rutas permitidas en Cubik.',
   path_not_absolute:
     'Escribe la ruta completa de la carpeta, empezando por la letra del disco, por ejemplo «C:\\Users\\tu-nombre\\Cubik».',
   path_hidden:

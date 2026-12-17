@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 
 import Alert from '@/shared/ui/Alert.vue'
 import Button from '@/shared/ui/Button.vue'
@@ -15,9 +15,10 @@ import SpaceConsole from './SpaceConsole.vue'
 import SpaceLimitFields from './SpaceLimitFields.vue'
 
 const store = useSpacesStore()
-const { draft, phase, lines, error, folderMissing, limitErrors, isBusy, canSubmit, submit } =
+const { draft, phase, lines, error, offerCreation, limitErrors, isBusy, canSubmit, submit } =
   useSpaceCreation()
 
+const createIfMissing = ref(false)
 const folderField = computed(() => FOLDER_FIELD[store.options.data?.hostOs ?? 'linux'])
 
 onMounted(async () => {
@@ -46,12 +47,18 @@ onMounted(async () => {
       <fieldset v-if="phase !== 'ready'" :disabled="isBusy" class="flex flex-col gap-6">
         <TextField v-model="draft.name" label="Nombre del espacio" placeholder="Mis archivos" />
 
-        <TextField
-          v-model="draft.path"
-          label="Carpeta en este equipo"
-          :placeholder="folderField.placeholder"
-          hint="Si no existe, Cubik puede crearla. Mejor si está vacía: Cubik no importa ni sincroniza lo que tenga dentro."
-        />
+        <div class="flex flex-col gap-2">
+          <TextField
+            v-model="draft.path"
+            label="Carpeta en este equipo"
+            :placeholder="folderField.placeholder"
+            hint="Elige una carpeta vacía. Cubik no importa ni sincroniza lo que ya tenga dentro."
+          />
+          <label v-if="!offerCreation" class="flex items-center gap-2 text-body-md text-fg">
+            <input v-model="createIfMissing" type="checkbox" class="size-4 accent-accent" />
+            Crear la carpeta si no existe
+          </label>
+        </div>
 
         <SpaceLimitFields
           v-model:allowed-kinds="draft.allowedKinds"
@@ -76,13 +83,13 @@ onMounted(async () => {
 
       <div v-else class="flex flex-wrap gap-3">
         <!-- Asked for, never assumed: a mistyped path would leave a stray folder. -->
-        <Button v-if="folderMissing" :disabled="!canSubmit" @click="submit({ createFolder: true })">
+        <Button v-if="offerCreation" :disabled="!canSubmit" @click="submit({ createFolder: true })">
           Crear la carpeta y el espacio
         </Button>
         <Button
-          :variant="folderMissing ? 'outlined' : 'filled'"
+          :variant="offerCreation ? 'outlined' : 'filled'"
           :disabled="!canSubmit"
-          @click="submit()"
+          @click="submit({ createFolder: createIfMissing })"
         >
           <template v-if="isBusy" #icon><Spinner /></template>
           {{ isBusy ? 'Creando…' : phase === 'failed' ? 'Intentar de nuevo' : 'Crear espacio' }}

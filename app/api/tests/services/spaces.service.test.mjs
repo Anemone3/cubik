@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { DockerError } from '../../dist/modules/spaces/docker/docker.service.js';
 
 const serviceModule =
   await import('../../dist/modules/spaces/spaces.service.js');
@@ -57,11 +58,11 @@ function createFakeDocker() {
   return docker;
 }
 
-function createService() {
+function createService(settings = SETTINGS) {
   const docker = createFakeDocker();
   const config = {
     get(key) {
-      if (key in SETTINGS) return SETTINGS[key];
+      if (key in settings) return settings[key];
       throw new Error(`Unexpected configuration key: ${key}`);
     },
   };
@@ -82,6 +83,105 @@ const CHANGES = {
   maxFiles: null,
   maxFileBytes: 40_000,
 };
+
+const WINDOWS = {
+  ...SETTINGS,
+  CUBIK_HOST_OS: 'windows',
+  CUBIK_HOST_HOME: 'C:\\Users\\Ana',
+  SPACE_WINDOWS_DISKS_ROOT: '/host_mnt',
+  SPACE_ALLOWED_ROOTS: '/host_mnt/c/Users/Ana',
+};
+const INPUT = {
+  ...CHANGES,
+  path: 'C:\\Users\\Ana\\Fotos\\2026',
+  createFolder: true,
+};
+const desktopError = () =>
+  new DockerError(
+    500,
+    `the path "${INPUT.path}" is not shared from the host; add it in Settings > Resources > File Sharing`,
+  );
+
+test('Windows solo crea carpetas tras confirmación y monta el destino al terminar', async () => {
+  const { docker, spaces } = createService(WINDOWS);
+  const create = docker.createContainer;
+  const start = docker.startContainer;
+  const base = '/host_mnt/c/Users/Ana';
+  let created = false;
+  docker.createContainer = async (name, spec) => {
+    const mount = spec.HostConfig.Mounts[0];
+    if (!created && mount.Source !== base) throw desktopError();
+    if (!created) {
+      assert.equal(mount.Target, '/base');
+      assert.ok(spec.Env.includes('SPACE_CREATE_PATH=Fotos/2026'));
+    }
+    await create(name, spec);
+  };
+  docker.startContainer = async (name) => {
+    if (docker.containers.get(name).spec.HostConfig.NetworkMode === 'none') {
+      created = true; // The helper exits immediately.
+      return;
+    }
+    await start(name);
+  };
+
+  await assert.rejects(spaces.create({ ...INPUT, createFolder: false }), {
+    code: 'folder_unavailable',
+  });
+  assert.equal(created, false);
+  const space = await spaces.create(INPUT);
+  const container = docker.containers.get(`cubik-space-${space.id}`);
+  assert.equal(docker.containers.size, 1);
+  assert.equal(container.running, true);
+  assert.equal(
+    container.spec.HostConfig.Mounts[0].Source,
+    `${base}/Fotos/2026`,
+  );
+  assert.equal(envOf(container, 'SPACE_FOLDER_CREATED'), '1');
+});
+
+test('Una ruta no compartida no hace que Cubik monte fuera de las raíces permitidas', async () => {
+  const { docker, spaces } = createService(WINDOWS);
+  const attempts = [];
+  docker.createContainer = async (_, spec) => {
+    attempts.push(spec.HostConfig.Mounts[0].Source);
+    throw desktopError();
+  };
+  await assert.rejects(spaces.create(INPUT), { code: 'folder_not_allowed' });
+  assert.deepEqual(attempts, [
+    '/host_mnt/c/Users/Ana/Fotos/2026',
+    '/host_mnt/c/Users/Ana/Fotos',
+    '/host_mnt/c/Users/Ana',
+  ]);
+});
+
+test('Una denegación explícita del proxy no inicia el creador de carpetas', async () => {
+  const { docker, spaces } = createService(WINDOWS);
+  let attempts = 0;
+  docker.createContainer = async () => {
+    attempts++;
+    throw new DockerError(403, desktopError().message);
+  };
+  await assert.rejects(spaces.create(INPUT), { code: 'folder_not_allowed' });
+  assert.equal(attempts, 1);
+});
+
+test('Si el montaje sigue bloqueado, no se vuelve a ofrecer crear la carpeta', async () => {
+  const { docker, spaces } = createService(WINDOWS);
+  const create = docker.createContainer;
+  let attempts = 0;
+  docker.createContainer = async (name, spec) => {
+    if (spec.HostConfig.Mounts[0].Target === '/space') {
+      attempts++;
+      throw desktopError();
+    }
+    await create(name, spec);
+  };
+  docker.startContainer = async () => {}; // The helper exits successfully.
+  await assert.rejects(spaces.create(INPUT), { code: 'folder_not_allowed' });
+  assert.equal(attempts, 2);
+  assert.equal(docker.containers.size, 0);
+});
 
 test('Editar un espacio cambia nombre, tipos y límites, y nada más', async () => {
   const { docker, spaces } = createService();

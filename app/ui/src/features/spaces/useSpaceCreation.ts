@@ -24,13 +24,18 @@ export function useSpaceCreation() {
   const phase = ref<Phase>('idle')
   const lines = ref<string[]>([])
   const error = ref<string | null>(null)
-  /** The Root refused because the folder is not there, and Cubik may create it. */
-  const folderMissing = ref(false)
+  const offerCreation = ref(false)
 
   // The offer is about the folder that was tried, not about what is typed next.
   watch(
     () => draft.path,
-    () => (folderMissing.value = false),
+    () => {
+      if (!offerCreation.value) return
+      offerCreation.value = false
+      error.value = null
+      lines.value = []
+      phase.value = 'idle'
+    },
   )
 
   let logs: AbortController | undefined
@@ -66,7 +71,7 @@ export function useSpaceCreation() {
     return false
   }
 
-  /** `createFolder` is only sent after the user saw the folder was missing and asked. */
+  /** Creation requires the checkbox or confirmation for the path just tried. */
   async function submit({ createFolder = false } = {}): Promise<void> {
     const { limits } = typed.value
 
@@ -82,10 +87,10 @@ export function useSpaceCreation() {
 
     phase.value = 'creating'
     error.value = null
-    folderMissing.value = false
+    offerCreation.value = false
     lines.value = [
       createFolder
-        ? 'Creando la carpeta y el contenedor…'
+        ? 'Preparando la carpeta y el contenedor…'
         : 'Comprobando la carpeta y creando el contenedor…',
     ]
 
@@ -96,9 +101,11 @@ export function useSpaceCreation() {
     } catch (failure) {
       phase.value = 'failed'
       error.value = spaceProblemOf(failure, store.options.data)
-      folderMissing.value = spaceProblemCodeOf(failure) === 'folder_missing'
+      const code = spaceProblemCodeOf(failure)
+      offerCreation.value =
+        !createFolder && (code === 'folder_missing' || code === 'folder_unavailable')
       lines.value.push(
-        folderMissing.value ? 'La carpeta no existe.' : 'No se pudo crear el espacio.',
+        offerCreation.value ? 'No se pudo abrir la carpeta.' : 'No se pudo crear el espacio.',
       )
       return
     }
@@ -123,5 +130,5 @@ export function useSpaceCreation() {
 
   onUnmounted(() => logs?.abort())
 
-  return { draft, phase, lines, error, folderMissing, limitErrors, isBusy, canSubmit, submit }
+  return { draft, phase, lines, error, offerCreation, limitErrors, isBusy, canSubmit, submit }
 }

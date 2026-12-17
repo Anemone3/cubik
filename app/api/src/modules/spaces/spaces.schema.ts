@@ -98,6 +98,7 @@ export type SpaceProblem =
   | 'path_system'
   | 'path_in_use'
   | 'folder_missing'
+  | 'folder_unavailable'
   | 'folder_not_created'
   | 'folder_not_allowed'
   | 'space_not_found'
