@@ -220,13 +220,23 @@ async function createCubicle({ heartbeatMs = 30_000 } = {}) {
       return cubicle.rootAgentOverride ?? rootAgent.agent;
     },
   };
+  const memberSpaceList = [spaceOf(MEMBER_SPACE, 'Música')];
+  const spaceChanged = new Set();
   const memberSpaceService = {
-    list: async () => [spaceOf(MEMBER_SPACE, 'Música')],
+    list: async () => [...memberSpaceList],
     getAgent: async (id) => {
-      if (id !== MEMBER_SPACE) {
+      if (!memberSpaceList.some((space) => space.id === id)) {
         throw new SpaceException('space_not_found');
       }
       return memberAgent.agent;
+    },
+    onChanged(listener) {
+      spaceChanged.add(listener);
+      return () => spaceChanged.delete(listener);
+    },
+    create(space) {
+      memberSpaceList.push(space);
+      for (const listener of spaceChanged) listener();
     },
   };
   const setup = {
@@ -362,6 +372,7 @@ async function createCubicle({ heartbeatMs = 30_000 } = {}) {
   return Object.assign(cubicle, {
     database,
     rootSpaces,
+    memberSpaceService,
     uploads,
     deliveries,
     files,
@@ -1789,6 +1800,53 @@ test('Una oferta repetida mientras el equipo aún recibe se responde con el inte
     // Read once, and what arrived is gone with it.
     assert.deepEqual(cubicle.contentRanges, ['bytes=0-']);
     assert.deepEqual(readdirSync(join(folder, INCOMING_FOLDER)), []);
+  } finally {
+    await cubicle.stop();
+  }
+});
+
+test('Crear un espacio anuncia hello al Root sin esperar spacesCheckMs', async () => {
+  const cubicle = await createCubicle();
+  try {
+    const member = cubicle.startMember();
+    member.spacesCheckMs = 24 * 60 * 60 * 1000;
+    await waitFor(() => cubicle.hub.isConnected(MEMBER_ID), 'the first hello');
+
+    const added = spaceOf('c47ccc543bb0', 'Documentos');
+    cubicle.memberSpaceService.create(added);
+
+    await waitFor(
+      () => cubicle.memberSpaces.find(added.id).length === 1,
+      'the immediate Space hello',
+    );
+    assert.equal(cubicle.memberSpaces.find(added.id)[0].space.name, 'Documentos');
+  } finally {
+    await cubicle.stop();
+  }
+});
+
+test('Un espacio recién creado llega como listo sin esperar spacesCheckMs', async () => {
+  const cubicle = await createCubicle();
+  try {
+    const member = cubicle.startMember();
+    member.spacesCheckMs = 24 * 60 * 60 * 1000;
+    await waitFor(() => cubicle.hub.isConnected(MEMBER_ID), 'the first hello');
+
+    const added = spaceOf('d58ddd654cc1', 'Videos', { state: 'starting' });
+    cubicle.memberSpaceService.create(added);
+    await waitFor(
+      () => cubicle.memberSpaces.find(added.id)[0]?.space.state === 'starting',
+      'the Space announced while it starts',
+    );
+
+    // The Space finishes starting on its own: nothing announces that.
+    added.state = 'ready';
+    await member.supervise();
+
+    await waitFor(
+      () => cubicle.memberSpaces.find(added.id)[0]?.space.state === 'ready',
+      'the Space announced as ready',
+    );
   } finally {
     await cubicle.stop();
   }

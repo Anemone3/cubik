@@ -85,11 +85,20 @@ export class ControlClient implements OnApplicationBootstrap, OnModuleDestroy {
   private lastSpacesCheck = 0;
   private announced: string | null = null;
   private timer: NodeJS.Timeout | undefined;
+  private readonly stopWatchingSpaces: () => void;
+  private spaceAnnouncement: Promise<void> = Promise.resolve();
+  /**
+   * A Space that was just made or changed is still starting when it is
+   * announced. Until this moment every look asks again, so the Root hears
+   * that it is ready within seconds and not at the next check.
+   */
+  private spacesSettleUntil = 0;
 
   superviseMs = 5_000;
   /** Without a ping from the Root for this long, the channel is dead. */
   silenceMs = HEARTBEAT_MS * 2.5;
   spacesCheckMs = 60_000;
+  spacesSettleMs = 30_000;
   baseRetryMs = 1_000;
 
   constructor(
@@ -98,7 +107,20 @@ export class ControlClient implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly spacesService: SpacesService,
     private readonly config: InitializerConfigService,
     private readonly files?: FilesService,
-  ) {}
+  ) {
+    this.stopWatchingSpaces =
+      this.spacesService.onChanged?.(() => {
+        this.spacesSettleUntil = Date.now() + this.spacesSettleMs;
+        if (!this.peer?.open) return;
+        this.spaceAnnouncement = this.spaceAnnouncement
+          .then(async () => {
+            if (await this.greeted) await this.sayHello(false);
+          })
+          .catch((error: unknown) =>
+            this.logger.warn(`Space announcement: ${errorText(error)}`),
+          );
+      }) ?? (() => undefined);
+  }
 
   onApplicationBootstrap(): void {
     this.timer = setInterval(() => {
@@ -112,6 +134,7 @@ export class ControlClient implements OnApplicationBootstrap, OnModuleDestroy {
 
   onModuleDestroy(): void {
     clearInterval(this.timer);
+    this.stopWatchingSpaces();
     this.socket?.terminate();
     this.socket = null;
     this.peer = null;
@@ -146,7 +169,10 @@ export class ControlClient implements OnApplicationBootstrap, OnModuleDestroy {
         this.socket?.terminate();
         return;
       }
-      if (now - this.lastSpacesCheck >= this.spacesCheckMs) {
+      if (
+        now - this.lastSpacesCheck >= this.spacesCheckMs ||
+        now < this.spacesSettleUntil
+      ) {
         this.lastSpacesCheck = now;
         await this.sayHello(false);
       }

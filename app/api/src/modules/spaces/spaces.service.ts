@@ -85,6 +85,7 @@ export class SpacesService implements OnApplicationBootstrap {
   private readonly image: string;
   private readonly network: string;
   private readonly rebuilds: SpaceRebuilds;
+  private readonly changeListeners = new Set<() => void>();
   private agentBuild: Promise<string | null> | null = null;
 
   /** Where the agent's code is, to know which one this Cubik runs. For tests. */
@@ -131,6 +132,16 @@ export class SpacesService implements OnApplicationBootstrap {
       allowedRoots: this.strategy?.allowedRoots ?? [],
       fileKinds: FILE_KINDS,
     };
+  }
+
+  /** Subscribes to successful create, update and remove operations. */
+  onChanged(listener: () => void): () => void {
+    this.changeListeners.add(listener);
+    return () => this.changeListeners.delete(listener);
+  }
+
+  private changed(): void {
+    for (const listener of this.changeListeners) listener();
   }
 
   async list(): Promise<Space[]> {
@@ -212,7 +223,9 @@ export class SpacesService implements OnApplicationBootstrap {
       throw this.translate(error);
     }
 
-    return { ...config, id, state: 'starting', usage: null };
+    const created = { ...config, id, state: 'starting', usage: null } as const;
+    this.changed();
+    return created;
   }
 
   /**
@@ -231,7 +244,14 @@ export class SpacesService implements OnApplicationBootstrap {
         input,
       );
 
-      return { ...config, id, state: 'starting', usage: null };
+      const updated = {
+        ...config,
+        id,
+        state: 'starting',
+        usage: null,
+      } as const;
+      this.changed();
+      return updated;
     } catch (error) {
       throw this.translate(error);
     }
@@ -243,6 +263,7 @@ export class SpacesService implements OnApplicationBootstrap {
 
     try {
       await this.docker.removeContainer(`${CONTAINER_PREFIX}${id}`);
+      this.changed();
     } catch (error) {
       throw this.translate(error);
     }

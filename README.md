@@ -408,7 +408,7 @@ responden con `{ "type": "ack", "id" }`, con `data` o con `error.code`.
 
 | Dirección | Tipo | Qué lleva |
 | --- | --- | --- |
-| PC → Root | `hello` | `protocol` (1), `os` y sus espacios: id, nombre, tipos, límites, estado y espacio libre. Se vuelve a enviar cuando cambian |
+| PC → Root | `hello` | `protocol` (1), `os` y sus espacios: id, nombre, tipos, límites, estado y espacio libre. Se vuelve a enviar inmediatamente al crear, editar o borrar un espacio, y durante los 30 s siguientes se revisa cada 5 s para avisar en cuanto el espacio termina de arrancar; la revisión de cada minuto queda como respaldo |
 | PC → Root | `index.delta` | `spaceId`, `epoch`, `cursor`, `full`, `complete` y cambios `upsert`/`delete`. El `ack` confirma `cursor` |
 | Root → PC | `file.available` | `transferId`, `attempt` (id de este intento), `spaceId`, `path`, `size`, `sha256` |
 | PC → Root | `file.stored` | `transferId`, `attempt`, `sha256` y la ruta donde quedó |
