@@ -82,3 +82,52 @@ test('TailscaleService entrega la URL de login solo mientras falta iniciar sesiÃ
     async (service) => assert.equal(await service.getLoginUrl(), null),
   );
 });
+
+test('TailscaleService habla HTTPS dentro del tÃºnel del proxy, sin resolver el nombre', async () => {
+  // A name of the tailnet only exists inside Tailscale: `.invalid` never
+  // resolves, so reaching it proves the name was left to the proxy.
+  const rootUrl = new URL('https://cubik-root.tailnet.invalid/api/system/info');
+  const sockets = new Set();
+  let target = null;
+  let firstByte = null;
+
+  const proxy = createServer();
+
+  proxy.on('connect', (request, socket) => {
+    sockets.add(socket);
+    target = request.url;
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    // Whatever comes next is the conversation with the other machine. Its
+    // first byte says whether it is TLS; the rest does not matter here.
+    socket.once('data', (chunk) => {
+      firstByte = chunk[0];
+      socket.destroy();
+    });
+  });
+
+  await new Promise((resolve, reject) => {
+    proxy.once('error', reject);
+    proxy.listen(0, '127.0.0.1', resolve);
+  });
+
+  try {
+    const service = new TailscaleService({
+      get(name) {
+        if (name === 'TAILNET_PROXY_URL') {
+          return `http://127.0.0.1:${proxy.address().port}`;
+        }
+        if (name === 'TAILSCALE_TIMEOUT_MS') return 2000;
+        throw new Error(`Unexpected configuration key: ${name}`);
+      },
+    });
+
+    await assert.rejects(service.requestJson(rootUrl));
+
+    assert.equal(target, 'cubik-root.tailnet.invalid:443');
+    // 0x16 opens a TLS handshake.
+    assert.equal(firstByte, 0x16);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => proxy.close(resolve));
+  }
+});

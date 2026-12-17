@@ -17,7 +17,12 @@ import { getTailscaleLoginUrl } from '../pairing.api'
  * means the tailnet has no certificates turned on, so being connected is not
  * enough yet. A machine that joins a Root needs none and leaves it out.
  */
-const props = defineProps<{ state: TailscaleState | null; https?: boolean | null }>()
+const props = withDefaults(
+  defineProps<{ state: TailscaleState | null; https?: boolean | null }>(),
+  // Vue turns a boolean prop that is left out into `false`, which here would
+  // read as "certificates are off".
+  { https: undefined },
+)
 
 const ADMIN_MACHINES_URL = 'https://login.tailscale.com/admin/machines'
 const ADMIN_DNS_URL = 'https://login.tailscale.com/admin/dns'
