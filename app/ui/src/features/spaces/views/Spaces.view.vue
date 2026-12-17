@@ -10,6 +10,7 @@ import Icon from '@/shared/ui/Icon.vue'
 import { ICON } from '@/shared/ui/icons'
 import PageHeader from '@/shared/ui/PageHeader.vue'
 
+import RemoteSpaceCard from '../components/RemoteSpaceCard.vue'
 import RootSpaces from '../components/RootSpaces.vue'
 import SpaceCard from '../components/SpaceCard.vue'
 import SpaceCreator from '../components/SpaceCreator.vue'
@@ -27,6 +28,9 @@ useLive(store.load, ['spaces.changed'])
 useLive(async () => {
   if (setup.isMember) await store.loadRoot()
 }, ['root-spaces.changed'])
+useLive(async () => {
+  if (setup.state.data?.role === 'root') await store.loadOther()
+}, ['files.changed'])
 </script>
 
 <template>
@@ -80,6 +84,31 @@ useLive(async () => {
           <ul v-else class="flex flex-col gap-4">
             <li v-for="space in data" :key="space.id">
               <SpaceCard :space="space" />
+            </li>
+          </ul>
+        </template>
+      </AsyncSection>
+    </section>
+
+    <section v-if="setup.state.data?.role === 'root'" class="flex flex-col gap-3">
+      <div>
+        <h2 class="text-title-md text-fg">En otras computadoras</h2>
+        <p class="text-body-sm text-fg-muted">
+          Se administran desde la computadora donde está su carpeta.
+        </p>
+      </div>
+
+      <AsyncSection :resource="store.otherSpaces" :retry="store.loadOther">
+        <template #default="{ data }">
+          <p
+            v-if="data.length === 0"
+            class="rounded-lg border border-dashed border-line px-6 py-10 text-center text-body-md text-fg-muted"
+          >
+            Ninguna otra computadora aporta espacios ahora.
+          </p>
+          <ul v-else class="flex flex-col gap-4">
+            <li v-for="storage in data" :key="storage.id">
+              <RemoteSpaceCard :storage="storage" />
             </li>
           </ul>
         </template>

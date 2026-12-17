@@ -1,6 +1,11 @@
 import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 
-import { request, type IncomingMessage } from 'node:http';
+import {
+  request,
+  type IncomingHttpHeaders,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http';
 import { z } from 'zod';
 
 import { IdentityService } from '../identity/identity.service';
@@ -259,6 +264,84 @@ export class JoinService {
     });
   }
 
+  /**
+   * Relays one tus request from this member's local API to its Root. The body
+   * stays a stream, so a piece is never accumulated in the member's memory.
+   * The tunnel itself identifies this computer to the Root through Tailscale.
+   */
+  async relayUpload(
+    incoming: IncomingMessage,
+    outgoing: ServerResponse,
+  ): Promise<void> {
+    const link = this.rootLink.get();
+    if (!link) {
+      this.writeRelayProblem(outgoing, 'not_a_member');
+      return;
+    }
+
+    const url = new URL(`${link.apiUrl}${incoming.url ?? '/uploads'}`);
+    let tunnel;
+    try {
+      tunnel = await this.tailscaleService.openTunnel(url);
+    } catch {
+      this.writeRelayProblem(outgoing, 'root_unreachable');
+      return;
+    }
+
+    await new Promise<void>((resolve) => {
+      let answered = false;
+      const finishUnavailable = () => {
+        tunnel.destroy();
+        if (!answered && !outgoing.headersSent) {
+          this.writeRelayProblem(outgoing, 'root_unreachable');
+        } else if (!outgoing.writableEnded) {
+          outgoing.destroy();
+        }
+        resolve();
+      };
+      const requestToRoot = request(
+        {
+          method: incoming.method,
+          host: url.hostname,
+          path: `${url.pathname}${url.search}`,
+          headers: relayRequestHeaders(incoming.headers, url.host),
+          createConnection: () => tunnel,
+        },
+        (answer) => {
+          answered = true;
+          const headers = relayResponseHeaders(answer.headers);
+          const location = firstHeader(answer.headers.location);
+          if (location) headers.location = localUploadLocation(location);
+          outgoing.writeHead(
+            answer.statusCode ?? HttpStatus.BAD_GATEWAY,
+            headers,
+          );
+          answer.once('error', finishUnavailable);
+          answer.once('end', resolve);
+          answer.pipe(outgoing);
+        },
+      );
+
+      // An idle Root must not leave the browser waiting forever. Activity on a
+      // large PATCH resets this timer, so it does not cap the file size.
+      requestToRoot.setTimeout(30_000, () => requestToRoot.destroy());
+      requestToRoot.once('error', finishUnavailable);
+      incoming.once('aborted', () => requestToRoot.destroy());
+      incoming.pipe(requestToRoot);
+    });
+  }
+
+  private writeRelayProblem(
+    response: ServerResponse,
+    code: 'not_a_member' | 'root_unreachable',
+  ): void {
+    if (response.headersSent || response.writableEnded) return;
+    response.writeHead(HttpStatus.SERVICE_UNAVAILABLE, {
+      'content-type': 'application/json',
+    });
+    response.end(JSON.stringify({ code, message: code }));
+  }
+
   private async readTailnet(): Promise<Tailnet> {
     try {
       return await this.tailscaleService.getTailnet();
@@ -395,4 +478,57 @@ function hostOf(node: TailnetNode): string {
   const address = node.addresses[0] ?? '';
 
   return address.includes(':') ? `[${address}]` : address;
+}
+
+const HOP_BY_HOP = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+]);
+
+function relayRequestHeaders(
+  headers: IncomingHttpHeaders,
+  host: string,
+): IncomingHttpHeaders {
+  return {
+    ...Object.fromEntries(
+      Object.entries(headers).filter(
+        ([name, value]) => value !== undefined && !HOP_BY_HOP.has(name),
+      ),
+    ),
+    host,
+  };
+}
+
+function relayResponseHeaders(
+  headers: IncomingHttpHeaders,
+): Record<string, string | string[]> {
+  return Object.fromEntries(
+    Object.entries(headers).filter(
+      ([name, value]) => value !== undefined && !HOP_BY_HOP.has(name),
+    ),
+  ) as Record<string, string | string[]>;
+}
+
+function firstHeader(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+/** A relative Location resolves under `/api/uploads` in the local dashboard. */
+function localUploadLocation(location: string): string {
+  try {
+    const path = new URL(location, 'http://root.invalid/uploads').pathname;
+    const match = /\/uploads\/([^/]+)$/.exec(path);
+
+    return match
+      ? `uploads/${encodeURIComponent(decodeURIComponent(match[1]))}`
+      : location;
+  } catch {
+    return location;
+  }
 }

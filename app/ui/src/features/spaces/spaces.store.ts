@@ -7,9 +7,11 @@ import {
   createSpace,
   deleteSpace,
   getSpaceOptions,
+  listCubicleStorages,
   listRootSpaces,
   listSpaces,
   updateSpace,
+  type RemoteStorage,
   type Space,
   type SpaceInput,
   type SpaceOptions,
@@ -25,6 +27,8 @@ export const useSpacesStore = defineStore('spaces', () => {
   const spaces = ref<Resource<Space[]>>(Resource.loading())
   /** On a member: the Spaces of its Root. They live there and are only read here. */
   const rootSpaces = ref<Resource<Space[]>>(Resource.loading())
+  /** On a Root: read-only Spaces announced by its member computers. */
+  const otherSpaces = ref<Resource<RemoteStorage[]>>(Resource.loading())
   const options = ref<Resource<SpaceOptions>>(Resource.loading())
 
   const hasSpaces = computed(() => (spaces.value.data?.length ?? 0) > 0)
@@ -48,6 +52,16 @@ export const useSpacesStore = defineStore('spaces', () => {
       rootSpaces.value = Resource.success(await listRootSpaces())
     } catch (error) {
       rootSpaces.value = Resource.error(spaceProblemOf(error), rootSpaces.value.data)
+    }
+  }
+
+  /** A Root keeps the last remote list visible if one refresh fails. */
+  async function loadOther(): Promise<void> {
+    try {
+      const storages = await listCubicleStorages()
+      otherSpaces.value = Resource.success(storages.filter((storage) => !storage.local))
+    } catch (error) {
+      otherSpaces.value = Resource.error(messageOf(error), otherSpaces.value.data)
     }
   }
 
@@ -80,11 +94,13 @@ export const useSpacesStore = defineStore('spaces', () => {
   return {
     spaces,
     rootSpaces,
+    otherSpaces,
     options,
     hasSpaces,
     canCreate,
     load,
     loadRoot,
+    loadOther,
     loadOptions,
     create,
     update,

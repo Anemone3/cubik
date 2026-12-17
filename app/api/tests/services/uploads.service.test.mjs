@@ -9,6 +9,7 @@ import {
   rmSync,
 } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -22,6 +23,11 @@ const UploadsService = await load(
   'modules/uploads/uploads.service.js',
   'UploadsService',
 );
+const UploadsController = await load(
+  'modules/uploads/uploads.controller.js',
+  'UploadsController',
+);
+const JoinService = await load('modules/setup/join.service.js', 'JoinService');
 const cleanFileName = await load(
   'modules/uploads/file-name.js',
   'cleanFileName',
@@ -30,6 +36,8 @@ const kindOfFile = await load('modules/uploads/file-name.js', 'kindOfFile');
 
 const SPACE_ID = 'a25aaa321ffe';
 const OWNER_ID = 'owner-1';
+const MEMBER_ID = '6f1d2c1e-1b7a-4c47-9d0e-6a1f4f7c2b10';
+const MEMBER_ADDRESS = '100.64.0.2';
 const TUS = { 'Tus-Resumable': '1.0.0' };
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const metadata = (fields) =>
@@ -76,6 +84,7 @@ async function createRoot() {
     indexedBytes: 0,
     caller: { via: 'local' },
     one: (query, ...values) => sqlite.prepare(query).get(...values),
+    run: (query, ...values) => sqlite.prepare(query).run(...values),
     files: (name) => readdirSync(join(storageRoot, name)),
   };
   const uploads = new UploadsService(
@@ -98,6 +107,7 @@ async function createRoot() {
   return Object.assign(root, {
     uploads,
     port,
+    apiUrl: base,
     /** Creates an upload. Answers the status, the problem and where it lives. */
     async create(size, fields) {
       const response = await fetch(`${base}/uploads`, {
@@ -145,6 +155,104 @@ async function createRoot() {
       rmSync(folder, { recursive: true, force: true });
     },
   });
+}
+
+async function createMember(root, { unreachable = false } = {}) {
+  root.run(
+    "insert into network_settings (id, provider, scope, base_url) values (1, 'tailscale', 'test', 'https://root.test/')",
+  );
+  root.run(
+    "insert into devices (id, user_id, kind, name, created_at) values (?, ?, 'pc', 'Laptop', ?)",
+    MEMBER_ID,
+    OWNER_ID,
+    Date.now(),
+  );
+  root.run(
+    'insert into device_endpoints (device_id, network_id, address) values (?, 1, ?)',
+    MEMBER_ID,
+    MEMBER_ADDRESS,
+  );
+  root.caller = { via: 'tailnet', address: MEMBER_ADDRESS, login: null };
+
+  const relay = new JoinService(
+    {},
+    {},
+    {
+      openTunnel: (url) =>
+        unreachable
+          ? Promise.reject(new Error('Root is offline'))
+          : new Promise((resolve, reject) => {
+              const socket = connect(Number(url.port), url.hostname, () => resolve(socket));
+
+              socket.once('error', reject);
+            }),
+    },
+    { get: () => ({ apiUrl: root.apiUrl }) },
+  );
+  const controller = new UploadsController(
+    { handle: () => assert.fail('a member must not receive uploads locally') },
+    {
+      resolve: async (request) =>
+        request.headers['x-test-tailnet']
+          ? { via: 'tailnet', address: '100.64.0.99', login: null }
+          : { via: 'local' },
+    },
+    { getState: () => ({ role: 'member' }) },
+    relay,
+  );
+  const server = createServer((request, response) => {
+    const wrapped = { raw: request, socket: request.socket, headers: request.headers };
+    const reply = { raw: response, hijack: () => undefined };
+    const method = request.url === '/uploads' ? 'create' : 'continue';
+
+    void controller[method](wrapped, reply);
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  return {
+    base,
+    async create(size, fields, headers = {}) {
+      const response = await fetch(`${base}/uploads`, {
+        method: 'POST',
+        headers: {
+          ...TUS,
+          'Upload-Length': String(size),
+          'Upload-Metadata': metadata({ spaceId: SPACE_ID, ...fields }),
+          ...headers,
+        },
+      });
+      const location = response.headers.get('location');
+
+      return {
+        response,
+        status: response.status,
+        code: (await response.clone().json().catch(() => null))?.code ?? null,
+        location,
+        url: location ? new URL(location, `${base}/uploads`).href : null,
+      };
+    },
+    patch: (url, offset, bytes) =>
+      fetch(url, {
+        method: 'PATCH',
+        headers: {
+          ...TUS,
+          'Upload-Offset': String(offset),
+          'Content-Type': 'application/offset+octet-stream',
+        },
+        body: bytes,
+      }),
+    async offsetOf(url) {
+      const response = await fetch(url, { method: 'HEAD', headers: TUS });
+
+      return Number(response.headers.get('upload-offset'));
+    },
+    async stop() {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
 }
 
 /** Sends the start of a piece and drops the connection, like a network that dies. */
@@ -467,4 +575,109 @@ test('El nombre de un archivo es un nombre, y su tipo sale de su extensión', ()
   assert.equal(kindOfFile('respaldo.tar.gz'), 'archives');
   assert.equal(kindOfFile('LEEME'), 'other');
   assert.equal(kindOfFile('.gitignore'), 'other');
+});
+
+
+test('Un miembro releva una subida completa y el Root recibe el mismo hash', async () => {
+  const root = await createRoot();
+  const member = await createMember(root);
+  const file = randomBytes(240_000);
+
+  try {
+    const created = await member.create(file.length, { filename: 'relevo.bin' });
+
+    assert.equal(created.status, 201);
+    assert.match(created.location, /^uploads\/[a-f0-9]{32}$/);
+    assert.ok(created.url.startsWith(member.base));
+
+    const completed = await member.patch(created.url, 0, file);
+
+    assert.equal(completed.status, 204);
+    assert.equal(completed.headers.get('x-cubik-sha256'), sha256(file));
+    const [key] = root.files('mailbox');
+    assert.equal(sha256(readFileSync(join(root.storageRoot, 'mailbox', key))), sha256(file));
+  } finally {
+    await member.stop();
+    await root.stop();
+  }
+});
+
+test('Una subida cortada a través del miembro reanuda desde el offset del Root', async () => {
+  const root = await createRoot();
+  const member = await createMember(root);
+  const file = randomBytes(300_000);
+
+  try {
+    const { url } = await member.create(file.length, { filename: 'reanuda.bin' });
+
+    assert.equal((await member.patch(url, 0, file.subarray(0, 80_000))).status, 204);
+    await sendAndCut(member, url, 80_000, 220_000, file.subarray(80_000, 150_000));
+
+    const offset = await member.offsetOf(url);
+    assert.ok(offset >= 80_000 && offset <= 150_000, `offset ${offset}`);
+    const completed = await member.patch(url, offset, file.subarray(offset));
+
+    assert.equal(completed.status, 204);
+    assert.equal(completed.headers.get('x-cubik-sha256'), sha256(file));
+    const [key] = root.files('mailbox');
+    assert.equal(sha256(readFileSync(join(root.storageRoot, 'mailbox', key))), sha256(file));
+  } finally {
+    await member.stop();
+    await root.stop();
+  }
+});
+
+test('El miembro conserva los rechazos de cuota y tipo del Root', async () => {
+  const root = await createRoot();
+  const member = await createMember(root);
+
+  try {
+    root.space = { ...root.space, allowedKinds: ['images'] };
+    const kind = await member.create(100, { filename: 'documento.pdf' });
+    assert.equal(kind.status, 415);
+    assert.equal(kind.code, 'kind_not_allowed');
+
+    root.space = { ...root.space, allowedKinds: [], maxBytes: 50 };
+    const quota = await member.create(100, { filename: 'grande.bin' });
+    assert.equal(quota.status, 507);
+    assert.equal(quota.code, 'quota_exceeded');
+  } finally {
+    await member.stop();
+    await root.stop();
+  }
+});
+
+test('Un miembro rechaza una subida no local antes de llamar al Root', async () => {
+  const root = await createRoot();
+  const member = await createMember(root);
+
+  try {
+    const refused = await member.create(
+      100,
+      { filename: 'ajeno.bin' },
+      { 'x-test-tailnet': '1' },
+    );
+
+    assert.equal(refused.status, 403);
+    assert.equal(refused.code, 'local_only');
+    assert.deepEqual(root.files('uploads'), []);
+  } finally {
+    await member.stop();
+    await root.stop();
+  }
+});
+
+test('Un miembro responde 503 cuando su Root no es alcanzable', async () => {
+  const root = await createRoot();
+  const member = await createMember(root, { unreachable: true });
+
+  try {
+    const unavailable = await member.create(100, { filename: 'espera.bin' });
+
+    assert.equal(unavailable.status, 503);
+    assert.equal(unavailable.code, 'root_unreachable');
+  } finally {
+    await member.stop();
+    await root.stop();
+  }
 });

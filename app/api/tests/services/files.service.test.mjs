@@ -889,3 +889,25 @@ test('Borrar un archivo del índice invalida y quita sus bloques de caché', asy
     await root.stop();
   }
 });
+
+
+test('Los almacenamientos distinguen los del Root y exponen límites de miembros', async () => {
+  const root = await createHarness();
+
+  try {
+    await root.memberSpaces.replace(MEMBER_ID, [
+      { ...announced(), maxFiles: 120, maxFileBytes: 2_000 },
+    ]);
+    const storages = await root.service.listStorages({ via: 'local' });
+    const own = storages.find((storage) => storage.spaceId === ROOT_SPACE);
+    const member = storages.find((storage) => storage.spaceId === MEMBER_SPACE);
+
+    assert.equal(own.local, true);
+    assert.equal(member.local, false);
+    assert.equal(member.deviceName, 'Laptop de Ana');
+    assert.equal(member.maxFiles, 120);
+    assert.equal(member.maxFileBytes, 2_000);
+  } finally {
+    await root.stop();
+  }
+});

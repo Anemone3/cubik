@@ -5,15 +5,22 @@ import type { FileKind, SpaceState } from '@/features/spaces'
  * backend calls it a storage location.
  */
 export interface Storage {
+  /** Storage-location id used by indexed files. */
   id: string
+  /** Space id used as the destination of an upload. */
+  spaceId: string
   name: string
   /** The machine whose disk holds it. */
   deviceName: string
+  /** Whether it lives on the Root running this dashboard. */
+  local: boolean
   state: SpaceState
   /** Empty means any kind of file. */
   allowedKinds: FileKind[]
   /** The most it may hold. `null` means it has no limit of its own. */
   quotaBytes: number | null
+  maxFiles: number | null
+  maxFileBytes: number | null
   /** Free on the disk under it. `null` while the storage cannot say. */
   availableBytes: number | null
 }

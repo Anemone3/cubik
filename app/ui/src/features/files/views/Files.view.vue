@@ -17,6 +17,7 @@ import FileSortControls from '../components/FileSortControls.vue'
 import FileTable from '../components/FileTable.vue'
 import FileToolbar from '../components/FileToolbar.vue'
 import StorageUsageBar from '../components/StorageUsageBar.vue'
+import UploadDrawer from '../components/UploadDrawer.vue'
 import { fileContentUrl, filePreviewUrl } from '../files.api'
 import { FILE_KINDS } from '../files.kinds'
 import {
@@ -48,6 +49,7 @@ const query = ref('')
 const sort = ref<string>('modified')
 const selected = ref<string[]>([])
 const viewed = ref<FileEntry | null>(null)
+const uploadOpen = ref(false)
 const previewFailed = ref(false)
 const originalFailed = ref(false)
 
@@ -57,6 +59,7 @@ watch(viewed, () => {
 })
 
 const storages = computed(() => store.library.data?.storages ?? [])
+const readyStorages = computed(() => storages.value.filter((storage) => storage.state === 'ready'))
 const files = computed(() => store.library.data?.files ?? [])
 
 /** The numbers describe the chosen storage, whatever the list is narrowed to. */
@@ -109,8 +112,13 @@ const usedLabel = computed(() =>
   <div class="mx-auto flex max-w-5xl flex-col gap-8">
     <PageHeader title="Archivos" subtitle="Lo que guarda el cubículo, por tipo y por espacio.">
       <template #actions>
-        <!-- Shown so the screen is complete. It waits for the backend. -->
-        <Button disabled title="Subir archivos todavía no está disponible">
+        <Button
+          :disabled="readyStorages.length === 0"
+          :title="
+            readyStorages.length === 0 ? 'No hay espacios listos para recibir archivos' : undefined
+          "
+          @click="uploadOpen = true"
+        >
           <template #icon><Icon :path="ICON.upload" /></template>
           Subir
         </Button>
@@ -199,6 +207,8 @@ const usedLabel = computed(() =>
         </div>
       </template>
     </AsyncSection>
+
+    <UploadDrawer :open="uploadOpen" :storages="storages" @close="uploadOpen = false" />
 
     <div
       v-if="viewed"

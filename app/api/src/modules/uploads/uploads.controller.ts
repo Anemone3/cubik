@@ -3,6 +3,8 @@ import { All, Controller, Req, Res } from '@nestjs/common';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import { CallerService, type CallerSource } from '../network/caller.service';
+import { JoinService } from '../setup/join.service';
+import { SetupService } from '../setup/setup.service';
 import { UploadsService } from './uploads.service';
 
 /** What this needs from Fastify's request and reply. */
@@ -24,6 +26,8 @@ export class UploadsController {
   constructor(
     private readonly uploadsService: UploadsService,
     private readonly callerService: CallerService,
+    private readonly setupService: SetupService,
+    private readonly joinService: JoinService,
   ) {}
 
   @All()
@@ -40,6 +44,19 @@ export class UploadsController {
     const caller = await this.callerService.resolve(request);
 
     reply.hijack();
+    if (this.setupService.getState().role === 'member') {
+      if (caller.via !== 'local') {
+        reply.raw.writeHead(403, { 'content-type': 'application/json' });
+        reply.raw.end(
+          JSON.stringify({ code: 'local_only', message: 'local_only' }),
+        );
+        return;
+      }
+
+      await this.joinService.relayUpload(request.raw, reply.raw);
+      return;
+    }
+
     await this.uploadsService.handle(request.raw, reply.raw, caller);
   }
 }

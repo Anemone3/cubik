@@ -127,9 +127,12 @@ export interface StorageListItem {
   spaceId: string;
   name: string;
   deviceName: string;
+  local: boolean;
   state: string;
   allowedKinds: string[];
   quotaBytes: number | null;
+  maxFiles: number | null;
+  maxFileBytes: number | null;
   availableBytes: number | null;
 }
 
@@ -644,9 +647,12 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
         spaceId: space.id,
         name: space.name,
         deviceName: rootName,
+        local: true,
         state: space.state,
         allowedKinds: space.allowedKinds,
         quotaBytes: space.maxBytes,
+        maxFiles: space.maxFiles,
+        maxFileBytes: space.maxFileBytes,
         availableBytes: space.usage?.availableBytes ?? null,
       });
     }
@@ -664,9 +670,12 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
         spaceId: space.id,
         name: space.name,
         deviceName: this.deviceName(deviceId),
+        local: false,
         state: space.state,
         allowedKinds: space.allowedKinds,
         quotaBytes: space.maxBytes,
+        maxFiles: space.maxFiles,
+        maxFileBytes: space.maxFileBytes,
         availableBytes: space.availableBytes,
       });
     }

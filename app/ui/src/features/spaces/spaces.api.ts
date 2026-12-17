@@ -104,3 +104,21 @@ export async function followSpaceLogs(
 
   if (pending) onLine(pending)
 }
+
+export interface RemoteStorage {
+  id: string
+  spaceId: string
+  name: string
+  deviceName: string
+  local: boolean
+  state: SpaceState
+  allowedKinds: FileKind[]
+  quotaBytes: number | null
+  maxFiles: number | null
+  maxFileBytes: number | null
+  availableBytes: number | null
+}
+
+export function listCubicleStorages(): Promise<RemoteStorage[]> {
+  return getJson<RemoteStorage[]>('/files/storages')
+}
