@@ -1,5 +1,40 @@
 # Cubik
 
+Cubik convierte tus computadoras en tu propia nube. Cada una aporta una carpeta
+de su disco (un espacio), y un equipo siempre encendido, el Root, guarda el
+índice de todos los archivos, sus miniaturas y una caché, para que se vean
+aunque su computadora esté apagada. Los equipos se alcanzan por tu red privada
+de Tailscale: nada queda expuesto a Internet.
+
+## Estado del proyecto
+
+Lo que ya existe, en el orden en que viaja un archivo:
+
+| Pieza | Qué hace | Sección |
+| --- | --- | --- |
+| Asistente y cubículo | Crear un Root o unir un equipo a uno, por Tailscale | «Configuración inicial» |
+| Espacios | Una carpeta por contenedor, con tipos y límites | «Cubik Space» |
+| Subida | tus, por partes y reanudable, al buzón del Root | «Subida de archivos» |
+| Entrega | Del buzón al espacio de destino, con cola, reintentos y acuse | «Entrega de archivos» |
+| Índice | Catálogo de todos los espacios en el Root y listado real | «Índice y listado de archivos» |
+| Lectura | Por rangos, con caché de bloques en el Root | «Lectura de archivos y caché de bloques» |
+| Miniaturas | WebP de 256 y 1280 px, generadas al pedirlas | «Miniaturas y vistas previas» |
+| Respaldo | restic y rclone por equipo, cifrado, a Google Drive | «Respaldo en la nube» |
+
+Tres cosas que conviene saber antes de usarlo:
+
+- **No hay login.** La API acepta al propio equipo y a los dispositivos del
+  cubículo identificados por Tailscale. No lo publiques fuera de `127.0.0.1` y
+  de tu red de Tailscale.
+- **El dashboard todavía no sube archivos.** La subida existe en la API; el
+  botón «Subir archivos» está deshabilitado. Tampoco borra, mueve ni comparte.
+- **El movimiento de archivos está probado con tests de servicio**, no entre
+  dos computadoras reales ni en un navegador.
+
+Lo que falta, completo y ordenado, está en [`TODO.md`](TODO.md). El plan por
+fases del movimiento de archivos está en
+[`docs/file-movement.md`](docs/file-movement.md).
+
 ## Instalación con Docker
 
 Solo necesitas Docker instalado y en marcha:
@@ -282,9 +317,14 @@ Cómo funciona:
 
 Límites:
 
-- **La cuota cuenta todo lo comprometido.** Suma los bytes que el índice ya ve en el espacio, las reservas de subidas activas y lo que espera en el buzón. La cantidad máxima de archivos aún no se aplica.
-- El Root todavía no lista los espacios de las otras computadoras: el `spaceId`
-  de uno se ve en el dashboard de esa computadora, en «Espacios».
+- **La cuota cuenta todo lo comprometido.** Suma los bytes que el índice ya ve
+  en el espacio, las reservas de subidas activas y lo que espera en el buzón.
+  La cantidad máxima de archivos de un espacio se guarda, pero aún no se
+  aplica.
+- **El dashboard no sube todavía.** No hay cliente tus en la UI: el botón
+  «Subir archivos» está deshabilitado y la subida solo se alcanza por la API.
+- El `spaceId` de cualquier espacio del cubículo, propio o de otra computadora,
+  sale de `GET /files/storages`.
 
 ## Entrega de archivos
 
@@ -404,9 +444,12 @@ Límites de esta fase:
 - El Root solo identifica a la computadora por su dirección de Tailscale; aún
   no hay credenciales por dispositivo (ver «Decisiones pendientes» en
   `docs/file-movement.md`).
-- La copia del buzón se borra al entregarse; pasarla a caché es la fase 4.
+- La copia del buzón se borra al entregarse. No pasa a la caché de bloques: un
+  archivo recién entregado se vuelve a traer de su computadora la primera vez
+  que alguien lo lee.
 - Un trabajo `failed` no se puede reintentar ni descartar todavía: el archivo
-  queda en el buzón.
+  queda en el buzón. `GET /deliveries` lo muestra, pero el dashboard no tiene
+  una pantalla de entregas.
 - Un archivo que la computadora de destino ya borró de su `.cubik-incoming` al
   cumplir 7 días se vuelve a bajar entero.
 - El agente comprueba cada carpeta del camino justo antes de escribir, pero
@@ -439,7 +482,8 @@ apagada y todos los bloques de la versión actual están en el Root;
 `unavailable` cuando falta al menos un bloque. Una caché parcial se muestra
 como `unavailable`: las partes que ya están en el Root todavía se sirven, pero
 una lectura que alcance una parte ausente responde `owner_offline` (503).
-`preview` queda reservado para la fase de vistas previas.
+`preview` cuando la computadora está apagada, el original no está completo en
+caché y el Root sí guarda una miniatura (ver «Miniaturas y vistas previas»).
 
 En una computadora miembro, esos mismos endpoints se leen de su Root a través
 del vínculo guardado, igual que `GET /spaces/root`. Las rutas solo aceptan una
@@ -460,9 +504,9 @@ un `epoch` nuevo, que también reemplaza un reescaneo anterior a medias. Los
 último y una reconexión continúa en el primer cursor no confirmado. El Root
 limita cada Space a 500.000 archivos (`index_limit_exceeded`); el miembro no
 reintenta ese índice hasta el siguiente reescaneo completo. Cada minuto se
-buscan cambios y cada 15 minutos se manda un reescaneo completo, que corrige archivos borrados, renombrados o
-cambiados fuera de Cubik. El Root recorre sus propios Spaces por sus agentes y
-usa el mismo camino.
+buscan cambios y cada 15 minutos se manda un reescaneo completo, que corrige
+archivos borrados, renombrados o cambiados fuera de Cubik. El Root recorre sus
+propios Spaces por sus agentes y usa el mismo camino.
 
 Cuando el índice o la conectividad cambian se incrementa la revisión y se
 publica `files.changed`; la pantalla Archivos vuelve a leer los endpoints con
@@ -473,8 +517,8 @@ pierde esos bytes. El delta posterior actualiza esa misma entrada.
 Límites de esta fase:
 
 - El cambio se detecta por ruta, tamaño y fecha de modificación. Un programa
-  que cambie bytes conservando esos tres valores no se descubre hasta que
-  exista el hash de lectura de la fase 4.
+  que cambie bytes conservando esos tres valores no se descubre: el índice no
+  guarda un hash del contenido de lo que encuentra en la carpeta.
 - Los cursores locales y confirmados viven en archivos JSON durables junto a
   la identidad; las filas de archivos, versiones y ubicaciones usan el
   esquema SQLite existente. No hizo falta una migración.
@@ -529,7 +573,7 @@ s responde `pull_timeout` (503). Hay como máximo dos pulls en curso por
 computadora; los siguientes esperan un turno hasta ese mismo timeout.
 
 La caché usa el límite `settings.cache_limit_bytes`; mientras no se configure,
-el límite es 10 GiB. Expulsa primero el bloque menos usado y no quita uno que se
+el límite es 10 GiB. El dashboard aún no tiene un ajuste para cambiarlo. Expulsa primero el bloque menos usado y no quita uno que se
 está leyendo. Una versión nueva invalida y elimina los bloques de la anterior.
 Con el dueño apagado, los bloques presentes siguen disponibles y los ausentes
 responden `owner_offline` (503).
@@ -557,6 +601,82 @@ Límites:
   `unavailable`, aunque sus bloques presentes sí se puedan leer.
 - La lectura por Tailscale y el seek de video aún necesitan una prueba entre
   dos computadoras reales y una comprobación en navegador.
+
+## Miniaturas y vistas previas
+
+Las imágenes se previsualizan sin bajar el original al navegador. La primera
+petición genera la variante en la computadora que posee el Space; las siguientes
+salen del disco del Root.
+
+| Endpoint | Responsabilidad |
+| --- | --- |
+| `GET /files/:id/preview?variant=thumb&v=<versión>` | Miniatura WebP que cabe en 256 px |
+| `GET /files/:id/preview?variant=medium&v=<versión>` | Vista WebP que cabe en 1280 px |
+| `PUT /files/previews/:requestId` | Respuesta de la computadora dueña; solo acepta el equipo y la petición pendientes |
+
+`GET /files` entrega un identificador opaco de la versión actual. La UI lo pone
+en `v`: solo esa URL recibe `private, max-age=31536000, immutable`. Una versión
+ausente o distinta recibe `private, no-cache`. Todas llevan ETag y
+`If-None-Match` responde 304.
+
+La generación admite JPEG, PNG, WebP y el primer cuadro de GIF. Aplica la
+orientación EXIF, quita metadatos, nunca amplía y vuelve a codificar como WebP.
+SVG, PDF y video no se procesan. Se hace al pedir la vista, no al indexar.
+
+El agente del Space es el único proceso que abre el original. Por cada trabajo
+crea un proceso hijo distinto, limita el original a 50 MiB y 40 millones de
+píxeles, y lo mata al pasar 20 s. El hijo usa un heap V8 de 128 MiB, desactiva
+la caché de sharp y trabaja con una sola operación de libvips. El padre revisa
+su RSS cada 100 ms y lo mata sobre 512 MiB. Esa vigilancia acota la memoria
+nativa observada, pero no es un límite impuesto por el sistema operativo.
+
+El agente corre en Linux. Después de abrir el archivo comprueba
+`/proc/self/fd/<fd>` contra el `realpath` del Space; así una carpeta intermedia
+cambiada por un enlace no permite salir del Space. Lee desde ese descriptor con
+tope de bytes. El filesystem del contenedor sigue siendo de solo lectura y la
+transformación se hace en memoria.
+
+El Root permite dos generaciones simultáneas por computadora y hasta 32 en
+espera. Las siguientes reciben `preview_busy` (503) con `Retry-After`. Dos
+lectores de la misma variante comparten el trabajo; si el último lector se va
+mientras espera, el trabajo sale de la cola. Una respuesta remota vence a los
+25 s. Una vista almacenada no puede superar 12 MiB y el almacén tiene un tope
+fijo de 1 GiB: al llenarse expulsa la vista más antigua primero.
+
+Los bytes llegan por HTTP, se verifican con SHA-256 y se escriben con temporal,
+`fsync` y renombrado bajo `STORAGE_ROOT/previews`. Sin decodificar en el Root,
+se comprueban la cabecera RIFF/WEBP, el tamaño declarado, el primer chunk WebP
+y las dimensiones contra la variante y contra lo anunciado. El registro vuelve
+a comprobar, dentro de la transacción, que la versión siga siendo actual. Al
+arrancar se quitan temporales, huérfanos y filas sin objeto. Una versión nueva
+o un archivo eliminado borra sus vistas.
+
+Si `Content-Length` ya supera 12 MiB se responde 413 sin leer el cuerpo. Si el
+cuerpo supera el límite mientras se lee, la conexión se corta y no hay una
+respuesta HTTP. Un cuerpo que no termina se destruye al vencer el tiempo y se
+cierra su temporal.
+
+Las respuestas son `image/webp`, llevan `nosniff`, CSP `sandbox` y disposición
+inline. Sin la dueña se sirve lo ya guardado; si no existe responde
+`owner_offline` (503). Un formato no compatible responde `not_an_image` (415),
+y uno demasiado grande, con demasiados píxeles o que supera la vigilancia de
+memoria responde con su código estable. El Root recuerda hasta 5000 rechazos
+durante su ejecución. En el listado, `preview` significa que la dueña está
+apagada, el original no está completo en caché y sí hay miniatura guardada.
+
+La tabla carga miniaturas compatibles de forma perezosa y vuelve al icono si
+fallan. El visor abre primero la variante mediana; si falla usa el original
+cuando el navegador puede mostrarlo, o el icono en otro caso. También ofrece
+«Abrir original». En una computadora miembro, las rutas pasan por su Root.
+
+Límites conocidos:
+
+- Los rechazos recordados no sobreviven un reinicio porque el esquema actual no
+  tiene una fila de fallo y esta fase no cambia la base de datos.
+- El tope de previews es fijo en 1 GiB hasta que exista un ajuste dedicado.
+- No se ha probado la generación dentro de un contenedor real ni el traslado
+  entre dos computadoras por Tailscale. Tampoco se ha hecho la comprobación
+  visual en un navegador real.
 
 ## Respaldo en la nube
 
@@ -715,8 +835,10 @@ Cómo funciona:
   Arranca como root solo para leer quién es el dueño de la carpeta y cambia a ese
   usuario: los archivos quedan a nombre de la persona, no de root.
 - **La configuración viaja en el contenedor**, en etiquetas. No hay una copia en
-  SQLite que pueda desalinearse de lo que Docker tiene en marcha. Falta
-  relacionar cada espacio con `storage_locations` cuando existan los archivos.
+  SQLite que pueda desalinearse de lo que Docker tiene en marcha. En SQLite
+  solo hay una fila de `storage_locations` por espacio, que el Root crea cuando
+  el espacio recibe su primera subida o entra al índice, para colgar de ella
+  sus archivos.
 - **Editar un espacio reemplaza su contenedor.** Docker no permite cambiar las
   etiquetas de un contenedor, así que `PUT /spaces/:id` lo crea de nuevo con la
   misma carpeta y el mismo secreto. El espacio se reinicia alrededor de un
@@ -764,8 +886,10 @@ Cómo funciona:
   indicar que una carpeta inexistente no está compartida. Si el montaje sigue
   fallando tras crearla, revisa las carpetas compartidas en Docker Desktop.
 - **Límites.** Tipos de archivo, espacio máximo, cantidad de archivos y tamaño
-  por archivo se guardan al crear el espacio. Se aplicarán al subir archivos,
-  que todavía no existe.
+  por archivo se guardan al crear el espacio. Los tipos, el espacio máximo y
+  el tamaño por archivo se comprueban al crear cada subida (ver «Subida de
+  archivos»). La cantidad de archivos todavía no se aplica, y nada limita lo
+  que la persona copia a la carpeta por fuera de Cubik.
 
 Control de Docker: crear contenedores exige acceso a Docker, que equivale a
 administrar el equipo. El Root no recibe el socket; habla con `docker-proxy`,

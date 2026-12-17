@@ -17,6 +17,10 @@ import { CallerService, type CallerSource } from '../network/caller.service';
 import { JoinService } from '../setup/join.service';
 import { SetupService } from '../setup/setup.service';
 import { FileContentService } from './file-content.service';
+import {
+  FilePreviewService,
+  PreviewBusyException,
+} from './file-preview.service';
 import { FilesException, FilesService } from './files.service';
 
 interface StreamRequest extends CallerSource {
@@ -46,7 +50,109 @@ export class FilesController {
     private readonly setup: SetupService,
     private readonly join: JoinService,
     private readonly content: FileContentService,
+    private readonly previews: FilePreviewService,
   ) {}
+
+  @Get(':id/preview')
+  async filePreview(
+    @Req() request: StreamRequest,
+    @Res() reply: Reply,
+    @Param('id') id: string,
+    @Query('variant') variant: string | undefined,
+    @Query('v') version: string | undefined,
+  ) {
+    if (variant !== 'thumb' && variant !== 'medium') {
+      throw new FilesException('variant_invalid');
+    }
+    const caller = await this.callers.resolve(request);
+    const ifNoneMatch = Array.isArray(request.headers['if-none-match'])
+      ? request.headers['if-none-match'][0]
+      : request.headers['if-none-match'];
+    if (this.setup.getState().role === 'member') {
+      this.requireLocal(caller);
+      const suffix = new URLSearchParams({
+        variant,
+        ...(version ? { v: version } : {}),
+      });
+      const response = await this.join.openRootContent(
+        `/files/${encodeURIComponent(id)}/preview?${suffix}`,
+        undefined,
+        ifNoneMatch ? { 'if-none-match': ifNoneMatch } : {},
+      );
+      const headers = Object.fromEntries(
+        Object.entries(response.headers).filter(
+          ([name, value]) =>
+            value !== undefined &&
+            !['connection', 'transfer-encoding'].includes(name),
+        ),
+      ) as Record<string, string | string[]>;
+      return reply
+        .code(response.statusCode ?? 502)
+        .headers(headers)
+        .send(response.statusCode === 304 ? null : response);
+    }
+
+    const abort = new AbortController();
+    request.raw?.once('aborted', () => abort.abort());
+    try {
+      const preview = await this.previews.open(
+        id,
+        variant,
+        caller,
+        version,
+        ifNoneMatch,
+        abort.signal,
+      );
+      return reply
+        .code(preview.status)
+        .headers(preview.headers)
+        .send(preview.stream ?? null);
+    } catch (error) {
+      if (error instanceof PreviewBusyException) {
+        return reply
+          .code(HttpStatus.SERVICE_UNAVAILABLE)
+          .headers({ 'retry-after': '1' })
+          .send({ code: error.code, message: error.code });
+      }
+      throw error;
+    }
+  }
+
+  @Put('previews/:requestId')
+  async receivePreview(
+    @Req() request: StreamRequest,
+    @Res() reply: Reply,
+    @Param('requestId') requestId: string,
+  ) {
+    if (this.setup.getState().role !== 'root') {
+      throw new FilesException('not_a_root', HttpStatus.CONFLICT);
+    }
+    const header = (name: string): string | undefined => {
+      const value = request.headers[name];
+      return Array.isArray(value) ? value[0] : value;
+    };
+    try {
+      await this.previews.accept(
+        requestId,
+        await this.callers.resolve(request),
+        header('x-cubik-sha256'),
+        header('x-cubik-error'),
+        header('x-cubik-width'),
+        header('x-cubik-height'),
+        header('content-length'),
+        request.raw ?? (request as unknown as Readable),
+      );
+    } catch (error) {
+      // A refusal can come before the body is read. Cutting the socket then
+      // would take the answer with it, so the answer goes out first and the
+      // connection closes after it: what is left of the body is never read.
+      reply.headers({ connection: 'close' });
+
+      throw error;
+    }
+
+    return reply.code(HttpStatus.NO_CONTENT).send(null);
+  }
 
   @Get(':id/content')
   async fileContent(

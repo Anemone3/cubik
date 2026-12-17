@@ -181,6 +181,61 @@ export class SpaceAgentClient implements IncomingTarget {
     });
   }
 
+  async generatePreview(input: {
+    path: string;
+    variant: 'thumb' | 'medium';
+    size: number;
+    modifiedAt: number;
+  }): Promise<{
+    stream: IncomingMessage;
+    sha256: string;
+    width: number;
+    height: number;
+    size: number;
+  }> {
+    const query = new URLSearchParams({
+      path: input.path,
+      variant: input.variant,
+      size: String(input.size),
+      modifiedAt: String(input.modifiedAt),
+    });
+    return new Promise((resolve, reject) => {
+      const outgoing = request(new URL(`/preview?${query}`, this.agent.url), {
+        method: 'GET',
+        headers: { authorization: `Bearer ${this.agent.token}` },
+      });
+      outgoing.setTimeout(IDLE_MS, () => outgoing.destroy());
+      outgoing.once('response', (response) => {
+        const sha256 = response.headers['x-cubik-sha256'];
+        const width = Number(response.headers['x-cubik-width']);
+        const height = Number(response.headers['x-cubik-height']);
+        const size = Number(response.headers['content-length']);
+        if (
+          response.statusCode !== 200 ||
+          typeof sha256 !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(sha256) ||
+          !Number.isSafeInteger(width) ||
+          width <= 0 ||
+          !Number.isSafeInteger(height) ||
+          height <= 0 ||
+          !Number.isSafeInteger(size) ||
+          size < 0
+        ) {
+          void readAnswer(response).then(
+            (body) => reject(answerError(response.statusCode ?? 0, body)),
+            () => reject(new DeliveryError('space_answer_invalid', 'retry')),
+          );
+          return;
+        }
+        resolve({ stream: response, sha256, width, height, size });
+      });
+      outgoing.once('error', () =>
+        reject(new DeliveryError('space_unreachable', 'waiting')),
+      );
+      outgoing.end();
+    });
+  }
+
   /**
    * One request to the agent. Resolves with its JSON when it says 200,
    * throws a `DeliveryError` with its `code` otherwise. A Space that does

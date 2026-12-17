@@ -14,9 +14,10 @@ const RELATIVE_REQUIRE = /\brequire\(\s*["'](\.{1,2}\/[^"']+)["']\s*\)/g;
  * so a Space made by an older Cubik keeps its older agent until its container
  * is made again; this is how the Root tells.
  *
- * Only this project's own files count. The agent loads nothing else but
- * Node's own modules today; a package it came to use would not be part of
- * the fingerprint.
+ * Relative project imports are discovered automatically. The worker launched
+ * by filename (`preview-worker.js`) and `sharp/package.json` are added
+ * explicitly, so changing preview code or the installed Sharp version rebuilds
+ * old Space containers too.
  */
 export async function readAgentBuild(
   entry: string = AGENT_ENTRY,
@@ -24,6 +25,13 @@ export async function readAgentBuild(
   const base = dirname(dirname(entry));
   const files = new Map<string, Buffer>();
   const pending = [resolve(entry)];
+  const appRoot = dirname(dirname(dirname(entry)));
+  for (const extra of [
+    resolve(dirname(entry), 'preview-worker.js'),
+    resolve(appRoot, 'node_modules/sharp/package.json'),
+  ]) {
+    if (await exists(extra)) pending.push(extra);
+  }
 
   while (pending.length > 0) {
     const file = pending.pop() as string;
@@ -65,4 +73,11 @@ async function locate(path: string): Promise<string> {
   }
 
   throw new Error(`The Space's agent loads ${path}, which is not there`);
+}
+
+async function exists(path: string): Promise<boolean> {
+  return readFile(path).then(
+    () => true,
+    () => false,
+  );
 }

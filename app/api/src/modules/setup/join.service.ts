@@ -225,6 +225,7 @@ export class JoinService {
   async openRootContent(
     path: string,
     range?: string,
+    forwarded: Record<string, string> = {},
   ): Promise<IncomingMessage> {
     const link = this.rootLink.get();
     if (!link) throw new JoinException('not_a_member');
@@ -244,6 +245,7 @@ export class JoinService {
           path: `${url.pathname}${url.search}`,
           headers: {
             host: url.host,
+            ...forwarded,
             ...(range ? { range } : {}),
           },
           createConnection: () => tunnel,

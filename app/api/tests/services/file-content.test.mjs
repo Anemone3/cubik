@@ -29,6 +29,10 @@ const FileContentService = await load(
   'modules/files/file-content.service.js',
   'FileContentService',
 );
+const FilePreviewService = await load(
+  'modules/files/file-preview.service.js',
+  'FilePreviewService',
+);
 const FilesException = await load(
   'modules/files/files.service.js',
   'FilesException',
@@ -190,6 +194,7 @@ async function createHttpHarness(root) {
     providers: [
       { provide: FilesService, useValue: {} },
       { provide: FileContentService, useValue: root.service },
+      { provide: FilePreviewService, useValue: {} },
       { provide: CallerService, useValue: { resolve: async () => caller } },
       {
         provide: SetupService,
@@ -450,6 +455,13 @@ test('Una versión nueva invalida y quita los bloques de la anterior', async () 
         'select object_key from cache_entries where invalidated_at is null',
       )
       .get().object_key;
+    mkdirSync(join(root.storageRoot, 'previews'), { recursive: true });
+    writeFileSync(join(root.storageRoot, 'previews', 'old-preview'), 'preview');
+    root.sqlite
+      .prepare(
+        "insert into file_previews (version_id, kind, variant, format, width, height, object_key, size_bytes, checksum_algorithm, checksum, generated_at) values (1, 'image', 'thumb', 'webp', 1, 1, 'old-preview', 7, 'sha256', ?, 1)",
+      )
+      .run(sha256(Buffer.from('preview')));
     mkdirSync(join(root.base, 'data'));
     const files = new FilesService(
       root.database,
@@ -492,6 +504,14 @@ test('Una versión nueva invalida y quita los bloques de la anterior', async () 
     );
     await new Promise((resolve) => setImmediate(resolve));
     assert.throws(() => readFileSync(join(root.storageRoot, 'cache', key)));
+    assert.equal(
+      root.sqlite.prepare('select count(*) as total from file_previews').get()
+        .total,
+      0,
+    );
+    assert.throws(() =>
+      readFileSync(join(root.storageRoot, 'previews', 'old-preview')),
+    );
     files.onModuleDestroy();
   } finally {
     root.stop();

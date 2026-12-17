@@ -23,6 +23,8 @@ export type FileState = 'live' | 'cached' | 'preview' | 'unavailable'
 /** A file of the cubicle, as a list shows it. Its content is not part of this. */
 export interface FileEntry {
   id: string
+  /** Opaque token of the current indexed version. */
+  version: string
   storageId: string
   /** Folder inside the storage, `''` at its top. */
   folder: string
@@ -39,6 +41,11 @@ export interface FileEntry {
   state: FileState
 }
 
+const PREVIEWABLE_IMAGE_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif'])
+
+export function isPreviewableImage(file: FileEntry): boolean {
+  return file.kind === 'images' && PREVIEWABLE_IMAGE_EXTENSIONS.has(file.extension ?? '')
+}
 export interface KindUsage {
   kind: FileKind
   files: number

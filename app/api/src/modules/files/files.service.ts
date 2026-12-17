@@ -24,6 +24,7 @@ import {
   deviceEndpoints,
   devices,
   fileLocations,
+  filePreviews,
   files,
   fileVersions,
   storageLocations,
@@ -68,7 +69,10 @@ interface SnapshotFile {
   modifiedAt: number;
 }
 
-type IndexTransaction = Pick<Database, 'select' | 'insert' | 'update'>;
+type IndexTransaction = Pick<
+  Database,
+  'select' | 'insert' | 'update' | 'delete'
+>;
 
 interface PendingDelta {
   deltas: IndexDelta[];
@@ -105,6 +109,7 @@ interface CursorState {
 
 export interface FileListItem {
   id: string;
+  version: string;
   storageId: string;
   folder: string;
   name: string;
@@ -148,6 +153,7 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly localStatePath: string;
   private readonly cursorStatePath: string;
   private readonly cacheDir: string;
+  private readonly previewDir: string;
   private connectivity: Connectivity | null = null;
   private localState: LocalState | null = null;
   private cursorState: CursorState | null = null;
@@ -173,6 +179,7 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
     this.localStatePath = join(paths.dataDir, 'file-index-local.json');
     this.cursorStatePath = join(paths.dataDir, 'file-index-cursors.json');
     this.cacheDir = join(paths.storageRoot ?? paths.dataDir, 'cache');
+    this.previewDir = join(paths.storageRoot ?? paths.dataDir, 'previews');
     deliveries.attachIndex(this);
     deliveries.onDelivered((deviceId) => {
       if (
@@ -472,6 +479,7 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
         modifiedAt: files.modifiedAt,
         createdAt: fileVersions.createdAt,
         versionId: fileVersions.id,
+        versionUid: fileVersions.uid,
         sizeBytes: fileVersions.sizeBytes,
         mimeType: fileVersions.mimeType,
         path: fileLocations.relativePath,
@@ -521,6 +529,25 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
               .all()
               .map((entry) => [entry.versionId, Number(entry.bytes)]),
           );
+    const previewedVersions =
+      rows.length === 0
+        ? new Set<number>()
+        : new Set(
+            this.database
+              .select({ versionId: filePreviews.versionId })
+              .from(filePreviews)
+              .where(
+                and(
+                  inArray(
+                    filePreviews.versionId,
+                    rows.map((row) => row.versionId),
+                  ),
+                  eq(filePreviews.variant, 'thumb'),
+                ),
+              )
+              .all()
+              .map((entry) => entry.versionId),
+          );
 
     return {
       items: rows.map((row) => {
@@ -529,6 +556,7 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
 
         return {
           id: row.uid,
+          version: row.versionUid,
           storageId: row.locationId,
           folder: slash < 0 ? '' : row.path.slice(0, slash),
           name: row.name,
@@ -542,6 +570,7 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
             storageItem,
             row.sizeBytes,
             cachedByVersion.get(row.versionId) ?? 0,
+            previewedVersions.has(row.versionId),
           ),
         };
       }),
@@ -883,6 +912,20 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
             (error: unknown) => this.logger.warn(errorText(error)),
           );
         }
+        const oldPreviews = transaction
+          .select({ id: filePreviews.id, key: filePreviews.objectKey })
+          .from(filePreviews)
+          .where(eq(filePreviews.versionId, existing.versionId))
+          .all();
+        for (const preview of oldPreviews) {
+          transaction
+            .delete(filePreviews)
+            .where(eq(filePreviews.id, preview.id))
+            .run();
+          void rm(join(this.previewDir, preview.key), { force: true }).catch(
+            (error: unknown) => this.logger.warn(errorText(error)),
+          );
+        }
       }
       transaction
         .update(fileVersions)
@@ -1010,6 +1053,21 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
         .where(eq(cacheEntries.id, block.id))
         .run();
       void rm(join(this.cacheDir, block.key), { force: true }).catch(
+        (error: unknown) => this.logger.warn(errorText(error)),
+      );
+    }
+    const previews = transaction
+      .select({ id: filePreviews.id, key: filePreviews.objectKey })
+      .from(filePreviews)
+      .innerJoin(fileVersions, eq(fileVersions.id, filePreviews.versionId))
+      .where(eq(fileVersions.fileId, entry.id))
+      .all();
+    for (const preview of previews) {
+      transaction
+        .delete(filePreviews)
+        .where(eq(filePreviews.id, preview.id))
+        .run();
+      void rm(join(this.previewDir, preview.key), { force: true }).catch(
         (error: unknown) => this.logger.warn(errorText(error)),
       );
     }
@@ -1201,6 +1259,7 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
     storage: StorageListItem,
     sizeBytes: number,
     cachedBytes: number,
+    hasPreview: boolean,
   ): FileState {
     const device = this.database
       .select({ id: devices.id, kind: devices.kind })
@@ -1216,7 +1275,8 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
       device?.kind === ROOT_DEVICE_KIND ||
       (device ? this.connectivity?.isConnected(device.id) === true : false);
     if (connected && storage.state === 'ready') return 'live';
-    return cachedBytes === sizeBytes ? 'cached' : 'unavailable';
+    if (cachedBytes === sizeBytes) return 'cached';
+    return hasPreview ? 'preview' : 'unavailable';
   }
 
   private async readLocalState(): Promise<LocalState> {

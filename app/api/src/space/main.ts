@@ -15,6 +15,7 @@ import { scanSpace } from './index';
 import { IncomingFiles, PARTIAL_MAX_AGE_MS } from './incoming';
 import { becomeOwnerOf } from './owner';
 import { readSpaceRange } from './range';
+import { generatePreview } from './preview';
 
 const MOUNT = '/space';
 const PORT = 7000;
@@ -118,6 +119,8 @@ async function main(): Promise<void> {
       readUsage,
       readIndex: () => scanSpace(MOUNT),
       readRange: (input) => readSpaceRange(MOUNT, input),
+      generatePreview: (path, variant, size, modifiedAt) =>
+        generatePreview(MOUNT, path, variant, size, modifiedAt),
     }),
   );
   const sweep = () =>

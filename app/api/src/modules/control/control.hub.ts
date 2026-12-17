@@ -27,6 +27,10 @@ import {
 } from '../files/file-content.service';
 import { FilesException, FilesService } from '../files/files.service';
 import {
+  FilePreviewService,
+  type PreviewRequest,
+} from '../files/file-preview.service';
+import {
   CLOSE_POLICY,
   CONTROL_PROTOCOL,
   ControlError,
@@ -94,12 +98,14 @@ export class ControlHub
     private readonly files?: FilesService,
     private readonly devices?: DevicesService,
     private readonly content?: FileContentService,
+    private readonly previews?: FilePreviewService,
   ) {}
 
   onModuleInit(): void {
     this.deliveries.attachRemote(this);
     this.files?.attachConnectivity(this);
     this.content?.attachRemote(this);
+    this.previews?.attachRemote(this);
     this.devices?.onRemoved((deviceId) => this.revoke(deviceId));
     this.heartbeat = setInterval(() => this.beat(), this.heartbeatMs);
     this.heartbeat.unref();
@@ -225,6 +231,21 @@ export class ControlHub
     } catch (error) {
       throw new DeliveryError(
         error instanceof ControlError ? error.code : 'pull_failed',
+        'retry',
+      );
+    }
+  }
+
+  async preview(deviceId: string, request: PreviewRequest): Promise<void> {
+    const session = this.sessions.get(deviceId);
+    if (!session || !this.isConnected(deviceId)) {
+      throw new DeliveryError('owner_offline', 'waiting');
+    }
+    try {
+      await session.peer.request('file.preview', request);
+    } catch (error) {
+      throw new DeliveryError(
+        error instanceof ControlError ? error.code : 'preview_failed',
         'retry',
       );
     }

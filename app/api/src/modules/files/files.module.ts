@@ -8,6 +8,7 @@ import { NetworkModule } from '../network/network.module';
 import { SetupModule } from '../setup/setup.module';
 import { SpacesModule } from '../spaces/spaces.module';
 import { FileContentService } from './file-content.service';
+import { FilePreviewService } from './file-preview.service';
 import { FilesController } from './files.controller';
 import { FilesService } from './files.service';
 
@@ -32,8 +33,8 @@ interface ContentTypeParsers {
     SpacesModule,
   ],
   controllers: [FilesController],
-  providers: [FilesService, FileContentService],
-  exports: [FilesService, FileContentService],
+  providers: [FilesService, FileContentService, FilePreviewService],
+  exports: [FilesService, FileContentService, FilePreviewService],
 })
 export class FilesModule implements OnModuleInit {
   constructor(private readonly adapterHost: HttpAdapterHost) {}

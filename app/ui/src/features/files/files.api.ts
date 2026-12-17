@@ -28,3 +28,9 @@ export async function listFiles(): Promise<FileEntry[]> {
 export function fileContentUrl(id: string): string {
   return apiUrl(`/files/${encodeURIComponent(id)}/content`)
 }
+
+export function filePreviewUrl(id: string, variant: 'thumb' | 'medium', version: string): string {
+  return apiUrl(
+    `/files/${encodeURIComponent(id)}/preview?variant=${variant}&v=${encodeURIComponent(version)}`,
+  )
+}

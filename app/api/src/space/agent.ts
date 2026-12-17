@@ -5,6 +5,11 @@ import type { IncomingFiles } from './incoming';
 import type { IndexedFile } from '../modules/control/control.protocol';
 import { routeIncoming } from './incoming-routes';
 import { RangeReadError, type RangeRead } from './range';
+import {
+  PreviewGenerationError,
+  type GeneratedPreview,
+  type PreviewVariant,
+} from './preview';
 
 /** What the agent of a Space needs to answer. */
 export interface AgentOptions {
@@ -20,6 +25,12 @@ export interface AgentOptions {
     size: number;
     modifiedAt: number;
   }) => Promise<RangeRead>;
+  generatePreview?: (
+    path: string,
+    variant: PreviewVariant,
+    size: number,
+    modifiedAt: number,
+  ) => Promise<GeneratedPreview>;
 }
 
 /**
@@ -50,6 +61,7 @@ export function createAgentHandler({
   readUsage,
   readIndex,
   readRange,
+  generatePreview,
 }: AgentOptions): (request: IncomingMessage, response: ServerResponse) => void {
   return (request, response) => {
     const send = (status: number, body: unknown) => {
@@ -107,6 +119,54 @@ export function createAgentHandler({
               error: 'refused',
             },
           ),
+      );
+    }
+    if (
+      request.method === 'GET' &&
+      request.url?.startsWith('/preview?') &&
+      generatePreview
+    ) {
+      const url = new URL(request.url, 'http://space');
+      const path = url.searchParams.get('path') ?? '';
+      const variant = url.searchParams.get('variant');
+      const size = Number(url.searchParams.get('size'));
+      const modifiedAt = Number(url.searchParams.get('modifiedAt'));
+      if (
+        (variant !== 'thumb' && variant !== 'medium') ||
+        !Number.isSafeInteger(size) ||
+        !Number.isSafeInteger(modifiedAt)
+      ) {
+        return send(400, { code: 'variant_invalid', error: 'refused' });
+      }
+      return void generatePreview(path, variant, size, modifiedAt).then(
+        ({ bytes, sha256, width, height }) => {
+          response.writeHead(200, {
+            'Content-Type': 'image/webp',
+            'Content-Length': String(bytes.length),
+            'X-Cubik-Sha256': sha256,
+            'X-Cubik-Width': String(width),
+            'X-Cubik-Height': String(height),
+            'Cache-Control': 'no-store',
+          });
+          response.end(bytes);
+        },
+        (error: unknown) => {
+          const code =
+            error instanceof PreviewGenerationError
+              ? error.code
+              : 'preview_failed';
+          send(
+            code === 'preview_timeout'
+              ? 504
+              : code === 'preview_input_too_large' ||
+                  code === 'preview_pixels_exceeded'
+                ? 413
+                : code === 'not_an_image'
+                  ? 415
+                  : 400,
+            { code, error: 'refused' },
+          );
+        },
       );
     }
     if (request.method !== 'GET') {

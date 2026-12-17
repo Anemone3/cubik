@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 
 import { formatBytes } from '@/shared/lib/format'
 import Icon from '@/shared/ui/Icon.vue'
 import { ICON } from '@/shared/ui/icons'
 
-import { fileContentUrl } from '../files.api'
+import { fileContentUrl, filePreviewUrl } from '../files.api'
 import { FILE_KINDS } from '../files.kinds'
-import type { FileEntry, Storage } from '../files.models'
+import { isPreviewableImage, type FileEntry, type Storage } from '../files.models'
 import FileActionButton from './FileActionButton.vue'
 import FileCheckbox from './FileCheckbox.vue'
 
@@ -19,7 +19,7 @@ function canView(file: FileEntry): boolean {
   const extension = file.extension ?? ''
 
   return (
-    (file.kind === 'images' && ['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(extension)) ||
+    isPreviewableImage(file) ||
     (file.kind === 'videos' && ['mp4', 'webm'].includes(extension)) ||
     (file.kind === 'audio' && ['mp3', 'wav', 'ogg', 'flac'].includes(extension))
   )
@@ -27,6 +27,12 @@ function canView(file: FileEntry): boolean {
 
 /** The ids of the selected files. */
 const selected = defineModel<string[]>('selected', { required: true })
+
+const failedThumbnails = ref(new Set<string>())
+
+function thumbnailFailed(id: string): void {
+  failedThumbnails.value = new Set(failedThumbnails.value).add(id)
+}
 
 const storageNames = computed(
   () => new Map(props.storages.map((storage) => [storage.id, storage.name])),
@@ -84,7 +90,15 @@ function toggle(id: string, checked: boolean): void {
               <span
                 class="flex size-8 shrink-0 items-center justify-center rounded-sm bg-panel text-fg-muted"
               >
-                <Icon :path="FILE_KINDS[file.kind].iconPath" class="size-4" />
+                <img
+                  v-if="isPreviewableImage(file) && !failedThumbnails.has(file.id)"
+                  :src="filePreviewUrl(file.id, 'thumb', file.version)"
+                  :alt="''"
+                  loading="lazy"
+                  class="size-8 rounded-sm object-cover"
+                  @error="thumbnailFailed(file.id)"
+                />
+                <Icon v-else :path="FILE_KINDS[file.kind].iconPath" class="size-4" />
               </span>
               <span class="min-w-0">
                 <span class="block truncate text-fg" :title="file.name">{{ file.name }}</span>

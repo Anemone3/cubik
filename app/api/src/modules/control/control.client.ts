@@ -35,6 +35,7 @@ import {
   ControlError,
   ControlPeer,
   fileFailedAckSchema,
+  filePreviewSchema,
   filePullSchema,
   HEARTBEAT_MS,
   indexDeltaAckSchema,
@@ -300,6 +301,15 @@ export class ControlClient implements OnApplicationBootstrap, OnModuleDestroy {
     type: string;
     data: unknown;
   }): Promise<unknown> {
+    if (type === 'file.preview') {
+      const preview = filePreviewSchema.safeParse(data);
+      if (!preview.success)
+        return Promise.reject(new ControlError('message_invalid'));
+      void this.sendPreview(preview.data).catch((error: unknown) =>
+        this.logger.warn(`File preview: ${errorText(error)}`),
+      );
+      return Promise.resolve({});
+    }
     if (type === 'file.pull') {
       const pull = filePullSchema.safeParse(data);
       if (!pull.success)
@@ -335,6 +345,94 @@ export class ControlClient implements OnApplicationBootstrap, OnModuleDestroy {
     }
 
     return Promise.resolve({});
+  }
+
+  private async sendPreview(preview: {
+    requestId: string;
+    spaceId: string;
+    path: string;
+    variant: 'thumb' | 'medium';
+    size: number;
+    modifiedAt: number;
+  }): Promise<void> {
+    const link = this.rootLink.get();
+    if (!link) throw new ControlError('not_a_member');
+    const url = new URL(`${link.apiUrl}/files/previews/${preview.requestId}`);
+    let generated: Awaited<ReturnType<SpaceAgentClient['generatePreview']>>;
+    try {
+      generated = await new SpaceAgentClient(
+        await this.agentOf(preview.spaceId),
+      ).generatePreview({
+        path: preview.path,
+        variant: preview.variant,
+        size: preview.size,
+        modifiedAt: preview.modifiedAt,
+      });
+    } catch (error) {
+      const code = problemCode(error);
+      if (
+        ![
+          'not_an_image',
+          'preview_input_too_large',
+          'preview_pixels_exceeded',
+          'preview_timeout',
+          'preview_memory_exceeded',
+        ].includes(code)
+      )
+        throw error;
+      await this.putPreview(url, { 'x-cubik-error': code });
+      return;
+    }
+    await this.putPreview(
+      url,
+      {
+        'content-length': String(generated.size),
+        'x-cubik-sha256': generated.sha256,
+        'x-cubik-width': String(generated.width),
+        'x-cubik-height': String(generated.height),
+      },
+      generated.stream,
+    );
+  }
+
+  private async putPreview(
+    url: URL,
+    headers: Record<string, string>,
+    stream?: IncomingMessage,
+  ): Promise<void> {
+    const tunnel = await this.tailscaleService.openTunnel(url);
+    await new Promise<void>((resolve, reject) => {
+      const outgoing = request(
+        {
+          method: 'PUT',
+          host: url.hostname,
+          path: url.pathname,
+          headers: {
+            host: url.host,
+            'content-type': 'application/octet-stream',
+            ...headers,
+          },
+          createConnection: () => tunnel,
+        },
+        (response) => {
+          response.resume();
+          response.once('end', () =>
+            response.statusCode === 204 ||
+            response.statusCode === 413 ||
+            response.statusCode === 415 ||
+            response.statusCode === 504
+              ? resolve()
+              : reject(new ControlError('preview_refused')),
+          );
+        },
+      );
+      outgoing.setTimeout(DOWNLOAD_IDLE_MS, () => outgoing.destroy());
+      outgoing.once('error', reject);
+      if (stream) {
+        stream.once('error', reject);
+        stream.pipe(outgoing);
+      } else outgoing.end();
+    });
   }
 
   private async sendPull(pull: {
@@ -543,4 +641,12 @@ export class ControlClient implements OnApplicationBootstrap, OnModuleDestroy {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function problemCode(error: unknown): string {
+  return error instanceof Error &&
+    'code' in error &&
+    typeof error.code === 'string'
+    ? error.code
+    : '';
 }

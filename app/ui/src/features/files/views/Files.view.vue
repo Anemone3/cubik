@@ -17,8 +17,16 @@ import FileSortControls from '../components/FileSortControls.vue'
 import FileTable from '../components/FileTable.vue'
 import FileToolbar from '../components/FileToolbar.vue'
 import StorageUsageBar from '../components/StorageUsageBar.vue'
-import { fileContentUrl } from '../files.api'
-import { filterFiles, sortFiles, summarize, type FileEntry, type FileSort } from '../files.models'
+import { fileContentUrl, filePreviewUrl } from '../files.api'
+import { FILE_KINDS } from '../files.kinds'
+import {
+  filterFiles,
+  isPreviewableImage,
+  sortFiles,
+  summarize,
+  type FileEntry,
+  type FileSort,
+} from '../files.models'
 import { useFilesStore } from '../files.store'
 
 const store = useFilesStore()
@@ -40,6 +48,11 @@ const query = ref('')
 const sort = ref<string>('modified')
 const selected = ref<string[]>([])
 const viewed = ref<FileEntry | null>(null)
+const previewFailed = ref(false)
+
+watch(viewed, () => {
+  previewFailed.value = false
+})
 
 const storages = computed(() => store.library.data?.storages ?? [])
 const files = computed(() => store.library.data?.files ?? [])
@@ -201,11 +214,33 @@ const usedLabel = computed(() =>
           <Button variant="text" @click="viewed = null">Cerrar</Button>
         </div>
         <img
-          v-if="viewed.kind === 'images'"
+          v-if="isPreviewableImage(viewed) && !previewFailed"
+          :src="filePreviewUrl(viewed.id, 'medium', viewed.version)"
+          :alt="viewed.name"
+          class="max-h-[75vh] w-full object-contain"
+          @error="previewFailed = true"
+        />
+        <img
+          v-else-if="isPreviewableImage(viewed)"
           :src="fileContentUrl(viewed.id)"
           :alt="viewed.name"
           class="max-h-[75vh] w-full object-contain"
         />
+        <div
+          v-else-if="viewed.kind === 'images'"
+          class="grid min-h-64 place-items-center rounded-lg bg-surface text-fg-muted"
+        >
+          <Icon :path="FILE_KINDS[viewed.kind].iconPath" class="size-16" />
+        </div>
+        <a
+          v-if="viewed.kind === 'images'"
+          :href="fileContentUrl(viewed.id)"
+          target="_blank"
+          rel="noopener"
+          class="self-end text-body-md text-fg underline"
+        >
+          Abrir original
+        </a>
         <video
           v-else-if="viewed.kind === 'videos'"
           :src="fileContentUrl(viewed.id)"

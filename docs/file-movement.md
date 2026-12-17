@@ -243,8 +243,33 @@ Límites que quedan:
 
 ### Fase 5. Miniaturas y vistas previas
 
-- Generación en la PC dueña, en un proceso aislado con límite de tiempo y de
-  memoria. Entrega al Root y caché por hash.
+**Hecha.** La generación vive en el agente del Space y el almacenamiento y la
+entrega en `app/api/src/modules/files/file-preview.service.ts`; el README
+documenta endpoints, códigos y límites.
+
+- JPEG, PNG, WebP y el primer cuadro de GIF se convierten bajo demanda a WebP,
+  en variantes de 256 y 1280 px, sin metadatos, orientadas y sin ampliar.
+- Cada trabajo corre en un hijo con 20 s, 50 MiB de entrada, 40 millones de
+  píxeles, heap V8 de 128 MiB y vigilancia RSS de 512 MiB. Esta última no es un
+  límite del sistema operativo. El agente Linux verifica el descriptor abierto
+  mediante `/proc/self/fd` y no sigue rutas que salgan del Space.
+- El Root pide la generación al dueño por control y recibe los bytes por HTTP.
+  Verifica SHA-256 y la estructura WebP sin decodificar, fuerza el temporal y
+  registra solo si la versión sigue siendo actual.
+- Dos lectores comparten generación. Hay dos trabajos simultáneos y 32 en cola
+  por computadora; el exceso recibe `preview_busy` (503). El almacén tiene un
+  tope fijo de 1 GiB y expulsa la vista más antigua primero.
+- `GET /files` entrega una versión opaca. La UI la añade a la URL; esa versión
+  recibe caché inmutable, las demás `no-cache`, y ETag permite responder 304.
+- Una versión nueva o un archivo borrado quita sus previews. Sin el dueño se
+  sirve lo almacenado y el listado usa `preview` cuando falta el original.
+- La UI pide solo formatos compatibles, carga miniaturas perezosas y el visor
+  cae al original o al icono cuando falla la vista mediana.
+
+Los tests cubren generación, caché, trabajo compartido, cabeceras HTTP, hash y
+WebP inválidos, dueño apagado, timeout, memoria, formatos, píxeles, enlaces,
+autorización, colas, carreras, invalidación, huella y recuperación. No se ha
+probado dentro de un contenedor real ni entre dos computadoras por Tailscale.
 
 ## Criterios de calidad para todas las fases
 

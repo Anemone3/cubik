@@ -296,3 +296,16 @@ export const filePullSchema = z
   .refine((value) => value.end > value.start && value.end <= value.size);
 
 export type FilePullMessage = z.infer<typeof filePullSchema>;
+
+/** Root → PC: generate one image preview and return it over HTTP. */
+export const filePreviewSchema = z.object({
+  requestId: z.uuid(),
+  fileId: z.string().min(1).max(4096),
+  spaceId: z.string().regex(/^[a-f0-9]{12}$/),
+  path: indexPathSchema,
+  variant: z.enum(['thumb', 'medium']),
+  size: z.number().int().nonnegative(),
+  modifiedAt: z.number().int().nonnegative(),
+});
+
+export type FilePreviewMessage = z.infer<typeof filePreviewSchema>;
