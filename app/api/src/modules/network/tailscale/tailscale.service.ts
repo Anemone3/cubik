@@ -153,7 +153,9 @@ export class TailscaleService {
             host: url.hostname,
             port,
             path: `${url.pathname}${url.search}`,
-            agent: false,
+            // No `agent`: with one, even `false`, Node ignores
+            // `createConnection` and looks the name up in DNS, where a
+            // Tailscale name does not exist.
             createConnection: () =>
               connectTls({ socket, servername: url.hostname }),
           },
