@@ -26,6 +26,7 @@ const rootLinkProvider = {
   imports: [DatabaseModule, IdentityModule, NetworkModule],
   controllers: [SetupController],
   providers: [rootLinkProvider, SetupService, JoinService],
-  exports: [SetupService, JoinService],
+  // The link itself too: the control channel opens to the Root it names.
+  exports: [SetupService, JoinService, RootLinkStore],
 })
 export class SetupModule {}

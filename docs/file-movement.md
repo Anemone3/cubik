@@ -70,6 +70,7 @@ y el mismo `id`.
 | PC → Root | `index.delta` | Archivos nuevos, borrados o movidos desde el último confirmado |
 | Root → PC | `file.available` | Hay un archivo para ti (id, tamaño, sha256) |
 | PC → Root | `file.stored` | Guardado y verificado |
+| PC → Root | `file.failed` | No se pudo esta vez, con su código y si conviene esperar, reintentar o no |
 | Root → PC | `file.pull` | Envíame este rango de este archivo |
 
 El índice se sincroniza por número de cambio: la PC numera sus cambios
@@ -95,15 +96,47 @@ simultáneas no superan la cuota; nada se escribe fuera de `STORAGE_ROOT`.
 
 ### Fase 2. Canal de control y entrega al destino
 
+**Hecha.** El canal vive en `app/api/src/modules/control/`, la cola de entrega
+en `app/api/src/modules/deliveries/` y la escritura en el espacio en
+`app/api/src/space/incoming.ts`; el README la documenta en «Entrega de
+archivos», con sus límites.
+
 - WebSocket PC → Root con `hello`, `ack`, reconexión y latido.
 - Trabajo de entrega con reintentos; `file.available` y `file.stored`.
 - En la PC: descarga con `Range`, verificación, temporal y renombrado dentro
   del espacio. Hoy solo el contenedor del espacio ve la carpeta, así que la
   escritura la hace el agente del espacio.
+- Cada oferta lleva el id de su intento, y solo el informe de ese intento lo
+  termina.
 
 Hecho cuando: un archivo subido con la PC destino apagada se entrega al
 encenderla; una entrega cortada reanuda; repetir la entrega no duplica el
 archivo; una ruta con `../` o un enlace simbólico se rechaza.
+
+Un enlace en una carpeta del camino o en `.cubik-incoming` se rechaza
+(`path_symlink`). Uno con el nombre del archivo es de la persona: no se sigue
+ni se pisa, y la entrega toma el nombre numerado (`Nombre (2).ext`).
+
+Resuelve los dos límites de la fase 1: el destino puede ser un espacio de otra
+PC (el Root lo conoce por su último `hello`, aunque esté apagada) y el archivo
+sale del buzón al entregarse. Límites que quedan:
+
+- La PC se identifica solo por su dirección de Tailscale; sin credenciales por
+  dispositivo.
+- La copia del buzón se borra tras el acuse; la caché llega en la fase 4.
+- Un trabajo que agotó sus intentos o tuvo un error definitivo deja el archivo
+  en el buzón y no se puede reintentar ni descartar desde la web. Lo que llegó
+  al espacio se borra al renunciar el Root, o a los 7 días sin tocarse si el
+  aviso no llegó.
+- El Root aún no lista los espacios de las otras PCs (fase 3).
+- El agente comprueba la ruta antes de escribir, pero sin abrir relativo a una
+  carpeta ya abierta: un cambio de carpeta por enlace en ese instante no se ve.
+- `.cubik-incoming` queda visible en la carpeta del espacio.
+- Los espacios se rehacen al arrancar el Root cuando el código de su agente
+  cambió; si rehacer uno falla del todo, hay que crearlo de nuevo sobre la
+  misma carpeta.
+- Probado con tests de servicio con dobles del túnel de Tailscale; falta
+  probarlo entre dos equipos reales.
 
 ### Fase 3. Índice y listado
 

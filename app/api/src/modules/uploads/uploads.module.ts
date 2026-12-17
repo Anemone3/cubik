@@ -2,6 +2,7 @@ import { Module, type OnModuleInit } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 
 import { DatabaseModule } from '../../db/database.module';
+import { DeliveriesModule } from '../deliveries/deliveries.module';
 import { NetworkModule } from '../network/network.module';
 import { SetupModule } from '../setup/setup.module';
 import { SpacesModule } from '../spaces/spaces.module';
@@ -24,7 +25,13 @@ interface ContentTypeParsers {
 const PIECE_CONTENT_TYPE = 'application/offset+octet-stream';
 
 @Module({
-  imports: [DatabaseModule, NetworkModule, SetupModule, SpacesModule],
+  imports: [
+    DatabaseModule,
+    NetworkModule,
+    SetupModule,
+    SpacesModule,
+    DeliveriesModule,
+  ],
   controllers: [UploadsController],
   providers: [UploadsService],
 })

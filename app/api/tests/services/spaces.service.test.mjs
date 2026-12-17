@@ -263,3 +263,168 @@ test('Si editar falla a medias, el espacio queda como estaba', async () => {
   assert.equal(container.running, true);
   assert.equal(envOf(container, 'SPACE_TOKEN'), token);
 });
+
+const agentBuildModule =
+  await import('../../dist/modules/spaces/agent-build.js');
+const readAgentBuild =
+  agentBuildModule.readAgentBuild ?? agentBuildModule.default.readAgentBuild;
+
+const LABEL_AGENT = 'dev.cubik.space.agent';
+
+/** A Space container as an older Cubik left it: same Space, another agent. */
+function addOldSpace(docker, template, id, { running, agent }) {
+  const spec = structuredClone(template.spec);
+
+  spec.Env = spec.Env.map((entry) =>
+    entry.startsWith('SPACE_TOKEN=') ? `SPACE_TOKEN=token-${id}` : entry,
+  );
+  spec.HostConfig.Mounts = [
+    { Type: 'bind', Source: `/home/ana/${id}`, Target: '/space' },
+  ];
+  if (agent === undefined) delete spec.Labels[LABEL_AGENT];
+  else spec.Labels[LABEL_AGENT] = agent;
+
+  docker.containers.set(`cubik-space-${id}`, { spec, running });
+
+  return docker.containers.get(`cubik-space-${id}`);
+}
+
+test('Al arrancar, un espacio hecho para otro agente se rehace con el actual y los demás no se tocan', async () => {
+  const { docker, spaces } = createService();
+  const current = await readAgentBuild();
+  const created = await spaces.create({
+    name: 'Mis archivos',
+    path: '/home/ana/Cubik',
+    allowedKinds: [],
+    maxBytes: null,
+    maxFiles: null,
+    maxFileBytes: null,
+    createFolder: false,
+  });
+  const upToDate = docker.containers.get(`cubik-space-${created.id}`);
+
+  // What this Cubik creates says which agent it runs.
+  assert.equal(upToDate.spec.Labels[LABEL_AGENT], current);
+
+  // From before the label existed, running; and from another build, stopped.
+  const before = addOldSpace(docker, upToDate, 'aaaaaaaaaaaa', {
+    running: true,
+  });
+  const other = addOldSpace(docker, upToDate, 'bbbbbbbbbbbb', {
+    running: false,
+    agent: 'f'.repeat(64),
+  });
+
+  await spaces.startSpaces();
+
+  // Up to date and running: the very same container.
+  assert.equal(docker.containers.get(`cubik-space-${created.id}`), upToDate);
+
+  for (const [id, old] of [
+    ['aaaaaaaaaaaa', before],
+    ['bbbbbbbbbbbb', other],
+  ]) {
+    const rebuilt = docker.containers.get(`cubik-space-${id}`);
+
+    assert.notEqual(rebuilt, old, id);
+    assert.equal(rebuilt.running, true, id);
+    assert.equal(rebuilt.spec.Labels[LABEL_AGENT], current, id);
+    assert.equal(rebuilt.spec.Image, SETTINGS.SPACE_IMAGE, id);
+    // Same Space: its settings, its folder and its secret stay.
+    assert.equal(
+      rebuilt.spec.Labels['dev.cubik.space.config'],
+      old.spec.Labels['dev.cubik.space.config'],
+      id,
+    );
+    assert.deepEqual(
+      rebuilt.spec.HostConfig.Mounts,
+      old.spec.HostConfig.Mounts,
+    );
+    assert.equal(envOf(rebuilt, 'SPACE_TOKEN'), `token-${id}`);
+  }
+
+  // A second start finds nothing to do.
+  const settled = new Map(docker.containers);
+
+  await spaces.startSpaces();
+  for (const [name, container] of settled) {
+    assert.equal(docker.containers.get(name), container, name);
+  }
+});
+
+test('Sin poder leer el agente, los espacios se arrancan como están y no se rehacen', async () => {
+  const { docker, spaces } = createService();
+
+  spaces.agentEntry = '/nonexistent/space/main.js';
+
+  const created = await spaces.create({
+    name: 'Mis archivos',
+    path: '/home/ana/Cubik',
+    allowedKinds: [],
+    maxBytes: null,
+    maxFiles: null,
+    maxFileBytes: null,
+    createFolder: false,
+  });
+  const running = docker.containers.get(`cubik-space-${created.id}`);
+
+  // Nothing to say about its agent, so it says nothing.
+  assert.equal(running.spec.Labels[LABEL_AGENT], undefined);
+
+  const stopped = addOldSpace(docker, running, 'cccccccccccc', {
+    running: false,
+    agent: 'f'.repeat(64),
+  });
+
+  await spaces.startSpaces();
+
+  assert.equal(docker.containers.get(`cubik-space-${created.id}`), running);
+  assert.equal(docker.containers.get('cubik-space-cccccccccccc'), stopped);
+  assert.equal(stopped.running, true);
+});
+
+test('La huella del agente cambia con su código y solo con él', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } =
+    await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const base = mkdtempSync(join(tmpdir(), 'cubik-agent-build-'));
+  const entry = join(base, 'space', 'main.js');
+
+  try {
+    mkdirSync(join(base, 'space'));
+    mkdirSync(join(base, 'modules', 'uploads'), { recursive: true });
+    writeFileSync(
+      entry,
+      'const a = require("./incoming");\nconst fs = require("node:fs");\n',
+    );
+    writeFileSync(
+      join(base, 'space', 'incoming.js'),
+      'const n = require("../modules/uploads/file-name");\n',
+    );
+    writeFileSync(join(base, 'modules', 'uploads', 'file-name.js'), 'one');
+    writeFileSync(join(base, 'modules', 'root-only.js'), 'root');
+
+    const first = await readAgentBuild(entry);
+
+    assert.match(first, /^[a-f0-9]{64}$/);
+    assert.equal(await readAgentBuild(entry), first);
+
+    // Code only the Root runs does not count.
+    writeFileSync(join(base, 'modules', 'root-only.js'), 'changed');
+    assert.equal(await readAgentBuild(entry), first);
+
+    // A file the agent loads, even two steps away, does.
+    writeFileSync(join(base, 'modules', 'uploads', 'file-name.js'), 'two');
+    assert.notEqual(await readAgentBuild(entry), first);
+
+    // A file it loads that is missing is not a fingerprint at all.
+    rmSync(join(base, 'space', 'incoming.js'));
+    await assert.rejects(readAgentBuild(entry), /incoming/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+
+  // The real agent, as this build ships it.
+  assert.match(await readAgentBuild(), /^[a-f0-9]{64}$/);
+});

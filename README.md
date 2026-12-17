@@ -94,6 +94,11 @@ Sin Git, descarga el ZIP de nuevo sobre la misma carpeta y ejecuta el segundo
 comando. Tus datos viven en volúmenes de Docker y en las carpetas de tus
 espacios, así que se conservan.
 
+Al arrancar, el Root rehace el contenedor de cada espacio cuyo agente es de
+otra versión (ver «Cubik Space»), así que no hace falta recrearlos a mano. Cada
+uno se reinicia alrededor de un segundo; su carpeta, su configuración y su
+secreto no cambian.
+
 ### Detener y desinstalar
 
 Los espacios son contenedores que crea el Root, no Compose, así que se detienen
@@ -221,20 +226,22 @@ Cómo funciona:
   navegador no envía `Origin` y entra, como en el resto de la API.
 - **Latido cada 25 s**, para que nginx no cierre una conexión callada y para
   soltar a un navegador que se fue sin avisar.
-- **Entre un miembro y su Root no hay WebSocket todavía.** El miembro pregunta
-  al Root por HTTP desde el vigilante, así que un cambio en el Root tarda hasta
-  5 s en verse en el miembro.
+- **Lo que el miembro muestra del Root se sigue preguntando por HTTP.** El
+  vigilante del miembro pregunta al Root, así que un cambio en el Root tarda
+  hasta 5 s en verse en el miembro. El canal de control entre los dos (ver
+  «Entrega de archivos») por ahora solo lleva archivos.
 
 ## Subida de archivos
 
 Un archivo llega primero al Root, entero y verificado, y desde su buzón se
-entrega al espacio de destino. La subida usa el protocolo
+entrega al espacio de destino, que puede ser del Root o de otra computadora del
+cubículo (ver «Entrega de archivos»). La subida usa el protocolo
 [tus](https://tus.io): va por partes y, si se corta, sigue desde donde quedó.
 Solo un Root recibe archivos.
 
 | Endpoint | Responsabilidad |
 | --- | --- |
-| `POST /uploads` | Crea la subida. Exige `Upload-Length` y, en `Upload-Metadata`, `spaceId` y `filename`; `sha256` es opcional. Responde `Location: uploads/<id>`, relativa a esta ruta |
+| `POST /uploads` | Crea la subida. Exige `Upload-Length` y, en `Upload-Metadata`, `spaceId` y `filename`; `sha256` es opcional. `spaceId` es un espacio del Root o de otra computadora del cubículo. Responde `Location: uploads/<id>`, relativa a esta ruta |
 | `HEAD /uploads/:id` | Hasta qué byte llegó (`Upload-Offset`) |
 | `PATCH /uploads/:id` | Envía una parte desde `Upload-Offset`, con `Content-Type: application/offset+octet-stream`. Al llegar el último byte responde `X-Cubik-Sha256` y `X-Cubik-Transfer` |
 | `DELETE /uploads/:id` | Abandona la subida y libera el espacio que tenía reservado |
@@ -246,8 +253,13 @@ Cómo funciona:
   admite, su cuota y el espacio libre en su disco y en el del Root. Si no cabe,
   no se escribe nada. Los errores llevan `code`: `file_too_large` (413),
   `kind_not_allowed` (415), `quota_exceeded` y `no_space` (507),
-  `space_not_found` (404), `filename_invalid`, `space_required`,
+  `space_not_found` (404), `space_ambiguous` (409, dos computadoras tienen
+  un espacio con ese id), `filename_invalid`, `space_required`,
   `length_required` y `checksum_invalid` (400).
+- **Un espacio de otra computadora** se comprueba con lo que esa computadora
+  dijo de él la última vez que se conectó (nombre, tipos, límites y espacio
+  libre). Si está apagada, la subida se acepta igual y el archivo la espera en
+  el buzón. Una computadora quitada de «Dispositivos» ya no es destino.
 - **El espacio se reserva en el mismo paso** (`storage_reservations`), dentro
   de una transacción, así que dos subidas simultáneas no pueden quedarse las
   dos con el último hueco. La reserva se libera al abandonar la subida y se
@@ -256,7 +268,8 @@ Cómo funciona:
   se rechaza con `checksum_mismatch` (460) y se borra. Si coincide, el archivo
   pasa de `STORAGE_ROOT/uploads` a `STORAGE_ROOT/mailbox` forzando la escritura
   a disco y renombrando, para que nunca quede a medias. La subida queda en
-  `upload_sessions` y el envío en `transfers`, listo para entregarse.
+  `upload_sessions`, el envío en `transfers` y, en el mismo paso, su entrega en
+  `jobs`.
 - **El nombre nunca es una ruta.** En disco los archivos se llaman con claves
   que genera el Root. El nombre enviado se guarda como dato y se rechaza si
   tiene separadores, `..`, caracteres de control o más de 255 caracteres.
@@ -267,13 +280,147 @@ Cómo funciona:
 - **Subidas abandonadas.** Cada hora se cancelan las que llevan 48 horas sin
   completarse: se borran sus partes y se libera su reserva.
 
-Límites de esta primera fase:
+Límites:
 
-- El destino solo puede ser un espacio del propio Root. Los espacios de otras
-  PCs llegan con el canal de control (fase 2 de `docs/file-movement.md`).
 - La cuota cuenta lo reservado y lo que espera en el buzón, no lo que ya está
-  dentro de la carpeta del espacio: eso lo dirá el índice (fase 3).
-- El archivo se queda en el buzón. La entrega al espacio es la fase 2.
+  dentro de la carpeta del espacio: eso lo dirá el índice (fase 3 de
+  `docs/file-movement.md`). La cantidad máxima de archivos aún no se aplica.
+- El Root todavía no lista los espacios de las otras computadoras: el `spaceId`
+  de uno se ve en el dashboard de esa computadora, en «Espacios».
+
+## Entrega de archivos
+
+Desde el buzón, cada archivo va a la carpeta de su espacio. Con la computadora
+de destino encendida o apagada el camino es el mismo: el archivo espera en el
+buzón hasta que se puede entregar, y la entrega se reanuda si se corta.
+
+| Endpoint | Responsabilidad |
+| --- | --- |
+| `GET /deliveries` | Solo desde el propio equipo (por la red privada, `local_only`, 403): los últimos 100 archivos que pasaron por el buzón, con su estado (`pending`, `delivering`, `delivered`, `failed`), intentos, próximo intento y último error (`code`) |
+| `GET /deliveries/:transferId/content` | El archivo del buzón, solo para la computadora a la que va (si no, `transfer_not_found`, 404; por la red privada sin ser del cubículo o desde el propio equipo, `device_not_registered`, 403). Acepta `Range: bytes=<inicio>-`, responde 206 y `X-Cubik-Sha256`. `range_invalid` (416) y, ya entregado, `transfer_not_pending` (410) |
+| `WS /control` | El canal de control que abre cada computadora miembro. Ver abajo |
+
+Cómo funciona:
+
+- **Un trabajo por archivo** (`jobs`), creado en el mismo paso en que el
+  archivo queda en el buzón. Si el Root se apaga, al arrancar retoma los
+  trabajos, crea los que falten (por ejemplo para lo que quedó en el buzón antes
+  de que existiera la entrega) y borra del buzón lo que ya no espera nadie.
+- **A un espacio del Root** el Root lo entrega directo, hablando con el agente
+  del espacio por la red de Docker.
+- **A un espacio de otra computadora** el Root le avisa por su canal de control
+  (`file.available`). La computadora baja el archivo del Root por HTTP con
+  `Range`, a través de Tailscale, se lo pasa al agente de su espacio y responde
+  `file.stored` o `file.failed`. Ninguna de las dos necesita puertos abiertos:
+  el canal lo abre la computadora.
+- **La escritura la hace el agente del espacio**, el único que ve la carpeta.
+  Escribe en `.cubik-incoming/<transferId>.part` dentro del espacio, fuerza la
+  escritura a disco después de cada tramo, comprueba el SHA-256 del archivo
+  entero contra el del Root, y le da su nombre sin reemplazar nada. Si el
+  hash no coincide, borra lo recibido y la entrega vuelve a empezar.
+- **Lo que queda a medias se limpia.** Cuando el Root renuncia a un archivo
+  (`failed`), le pide al agente que borre lo recibido: a un espacio del Root
+  directamente, y a otra computadora con la respuesta a su `file.failed`. Si
+  ese aviso no llega (la computadora estaba apagada, o el intento venció sin
+  respuesta), el agente borra al arrancar y cada hora los `.part` que nadie
+  tocó en 7 días. Una entrega que solo esperaba vuelve entonces a empezar
+  desde cero, sin pérdida: el Root conserva el archivo hasta el acuse.
+- **Reanudable.** El agente dice hasta qué byte tiene, y solo se baja el resto.
+  Dentro de un intento se reanuda hasta tres veces; después lo intenta el
+  Root de nuevo.
+- **Repetible sin daño.** Cada entrega se reconoce por su id y su hash. Si el
+  archivo ya está en el espacio, con ese nombre o uno numerado, y tiene el mismo
+  hash, se responde `file.stored` sin bajar nada. Si el nombre lo tiene otro
+  archivo o un enlace simbólico de la persona, se guarda como
+  `Nombre (2).ext`: lo de la persona no se pisa ni se sigue. Con los nombres
+  hasta `Nombre (100).ext` ocupados, la entrega falla con `name_taken`.
+- **Rutas.** El agente rechaza rutas absolutas, `..`, segmentos vacíos,
+  barras invertidas, letras de disco y caracteres de control (`path_invalid`),
+  y una carpeta del camino o `.cubik-incoming` que sea un enlace simbólico
+  (`path_symlink`, definitivo: una carpeta no se puede numerar). Nunca sigue
+  un enlace.
+- **Solo el Root.** El agente pide su token (`Authorization: Bearer`) antes
+  de tocar la carpeta; sin él responde 401 `unauthorized`. El token vive solo
+  en el contenedor del espacio y en las llamadas del Root a él: no aparece en
+  respuestas, errores ni registros.
+- **Destino apagado.** No se intenta nada hasta que la computadora se conecta y
+  dice `hello`; entonces lo pendiente sale en ese momento. Un espacio detenido
+  (`space_unavailable`) se vuelve a probar cada minuto. Esperar no gasta
+  intentos.
+- **Reintentos.** Una entrega que empezó y falló (corte, hash distinto, error
+  del agente) se reintenta a los 30 s, 1, 2, 4, 8, 16 y 32 minutos. Tras 8
+  intentos, o con un error que no se arregla reintentando (ruta rechazada,
+  espacio borrado), el trabajo queda `failed` con su `code` y el archivo se
+  conserva en el buzón con su espacio reservado. Un espacio con un agente
+  anterior a las entregas (responde 404 sin `code`) cuenta como `waiting`
+  (`space_outdated`) hasta que el Root lo rehace al arrancar.
+- **Al entregarse** se borra la copia del buzón y se libera la reserva. Se
+  guarda en `transfers` la ruta donde quedó.
+- **Límites.** Dos entregas a la vez por computadora. Un intento que pasa 30
+  minutos sin que se lea el archivo cuenta como fallido. El agente rechaza un
+  tramo que no sigue al anterior (`offset_mismatch`), uno que se pasa del
+  tamaño (`too_large`) y uno que no cabe en su disco (`no_space`).
+
+### Canal de control
+
+Cada computadora miembro abre un WebSocket a `<dirección del Root>/control`
+(`wss://<root>.<red>.ts.net/api/control`) por el proxy de Tailscale, y lo
+mantiene abierto. Todos los mensajes son `{ "type", "id", "data" }` y se
+responden con `{ "type": "ack", "id" }`, con `data` o con `error.code`.
+
+| Dirección | Tipo | Qué lleva |
+| --- | --- | --- |
+| PC → Root | `hello` | `protocol` (1), `os` y sus espacios: id, nombre, tipos, límites, estado y espacio libre. Se vuelve a enviar cuando cambian |
+| Root → PC | `file.available` | `transferId`, `attempt` (id de este intento), `spaceId`, `path`, `size`, `sha256` |
+| PC → Root | `file.stored` | `transferId`, `attempt`, `sha256` y la ruta donde quedó |
+| PC → Root | `file.failed` | `transferId`, `attempt`, `code` y `kind`: `waiting` (no está listo, no gasta intento), `retry` o `permanent`. El `ack` lleva `finished`: `true` si el Root renunció al archivo |
+
+- **Quién es** lo dice Tailscale, nunca el mensaje: tiene que ser un
+  dispositivo del cubículo (si no, se cierra con 1008 `device_not_registered`).
+  Una conexión que trae `Origin` (una página web) se cierra con 1008 `origin`.
+- **Primero `hello`.** Antes, todo se responde `hello_required`; sin `hello`
+  en 10 s se cierra. Otra versión del protocolo recibe `protocol_unsupported`
+  y se cierra. Algo que no es JSON del sobre se cierra con 1003. Mensajes de
+  más de 256 KB no se aceptan.
+- **Latido.** El Root envía un ping cada 30 s y suelta a quien no respondió el
+  anterior. La computadora, si pasan 75 s sin ping, da el canal por caído.
+- **Reconexión.** La computadora reintenta a 1, 2, 4… hasta 60 s. Si el
+  canal se cae a mitad de una entrega, el Root la deja esperando sin contarla
+  como intento fallido; la descarga sigue y su resultado llega por el canal
+  nuevo, después de que el Root responda su `hello`. Si la computadora abre un
+  canal nuevo antes de que el Root note que el viejo cayó, el viejo se cierra
+  con 4000 `replaced` y sus entregas en curso también quedan esperando.
+- **Un intento, un id.** Cada oferta lleva su `attempt`, y el informe tiene que
+  nombrarlo: un `file.failed` de un intento anterior no cambia nada. Si el
+  Root vuelve a ofrecer un archivo que la computadora aún está recibiendo, la
+  computadora responde por la oferta nueva. Un `file.stored` vale siempre: el
+  hash ya se comprobó.
+- **Al salir del cubículo** la computadora cierra el canal. En un Root no se
+  abre ninguno.
+- Lo que cada computadora anunció se guarda en `member-spaces.json`, junto a
+  `identity.json`.
+
+Límites de esta fase:
+
+- El Root solo identifica a la computadora por su dirección de Tailscale; aún
+  no hay credenciales por dispositivo (ver «Decisiones pendientes» en
+  `docs/file-movement.md`).
+- La copia del buzón se borra al entregarse; pasarla a caché es la fase 4.
+- Un trabajo `failed` no se puede reintentar ni descartar todavía: el archivo
+  queda en el buzón.
+- Un archivo que la computadora de destino ya borró de su `.cubik-incoming` al
+  cumplir 7 días se vuelve a bajar entero.
+- El agente comprueba cada carpeta del camino justo antes de escribir, pero
+  Node no puede abrir archivos relativos a una carpeta ya abierta: si alguien
+  cambia una carpeta por un enlace en ese instante, el agente no lo ve. Lo
+  mismo vale para el nombre en las carpetas compartidas que no admiten enlaces
+  duros (Docker Desktop), donde se comprueba que esté libre justo antes de
+  renombrar.
+- La carpeta `.cubik-incoming` queda visible en la carpeta del espacio y cuenta
+  en su número de elementos. Mientras una entrega está en curso o esperando,
+  su `.part` ocupa disco ahí.
+- La entrega entre dos computadoras reales por Tailscale todavía no se ha
+  probado: los tests la ejecutan con dobles del túnel y del agente.
 
 ## Respaldo en la nube
 
@@ -439,6 +586,18 @@ Cómo funciona:
   misma carpeta y el mismo secreto. El espacio se reinicia alrededor de un
   segundo. Si la creación falla, se restaura el contenedor anterior. La carpeta
   y sus archivos no se tocan, aunque queden por encima de un límite nuevo.
+- **Al actualizar Cubik, el espacio también.** Un contenedor conserva la imagen
+  con la que se creó, así que el agente de un espacio no cambia solo. Cada
+  contenedor lleva en la etiqueta `dev.cubik.space.agent` la huella SHA-256
+  del código de su agente (`dist/space/main.js` y lo que carga). Al arrancar,
+  el Root rehace, en marcha o detenido, todo espacio cuya huella no es la de su
+  propio código, como si se editara; uno creado antes de que existiera la
+  etiqueta también. Si el Root no puede leer el código de su agente, no rehace
+  ninguno. Si rehacerlo falla (por ejemplo, su carpeta ya no existe), se
+  intenta crearlo de nuevo como estaba y el aviso queda en el registro del
+  Root; si tampoco se puede, el espacio deja de aparecer y hay que crearlo
+  otra vez sobre la misma carpeta, cuyos archivos no se tocan. Es el mismo
+  riesgo que al editarlo.
 - **Estrategia por sistema operativo.** El contenedor siempre ve Linux, así que
   quien arranca Cubik indica el sistema real en `CUBIK_HOST_OS`. `make up` lo
   detecta; sin make, el Root reconoce Windows por la variable `OS` del equipo.

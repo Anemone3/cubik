@@ -118,5 +118,6 @@ export type SpaceProblem =
   | 'folder_not_created'
   | 'folder_not_allowed'
   | 'space_not_found'
+  | 'space_unavailable'
   | 'docker_failed'
   | 'root_answer_invalid';

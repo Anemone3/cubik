@@ -32,10 +32,12 @@ import {
   transfers,
   uploadSessions,
 } from '../../db/schema';
+import type { AnnouncedSpace } from '../deliveries/deliveries.schema';
+import { enqueueDelivery } from '../deliveries/delivery-jobs';
+import { MemberSpacesStore } from '../deliveries/member-spaces.store';
 import { ROOT_DEVICE_KIND } from '../devices/devices.schema';
 import type { Caller } from '../network/caller.service';
 import { SetupService } from '../setup/setup.service';
-import type { Space } from '../spaces/spaces.schema';
 import { SpacesService } from '../spaces/spaces.service';
 import { cleanFileName, kindOfFile } from './file-name';
 
@@ -59,6 +61,7 @@ export type UploadProblem =
   | 'length_required'
   | 'space_required'
   | 'space_not_found'
+  | 'space_ambiguous'
   | 'filename_invalid'
   | 'checksum_invalid'
   | 'file_too_large'
@@ -66,6 +69,18 @@ export type UploadProblem =
   | 'quota_exceeded'
   | 'no_space'
   | 'checksum_mismatch';
+
+/**
+ * Where an upload is going: a Space of this Root (`deviceId` is `null`) or of
+ * another computer of the cubicle, as it last described it.
+ */
+interface Destination {
+  deviceId: string | null;
+  space: Pick<
+    AnnouncedSpace,
+    'id' | 'name' | 'allowedKinds' | 'maxBytes' | 'maxFileBytes'
+  > & { availableBytes: number | null };
+}
 
 /** What tus sends back when a hook refuses. The UI words it from `code`. */
 interface Refusal {
@@ -108,6 +123,8 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
     @Inject(RUNTIME_PATHS) paths: RuntimePaths,
     private readonly setupService: SetupService,
     private readonly spacesService: SpacesService,
+    /** The Spaces of the other computers. Without it, only the Root's own. */
+    private readonly memberSpaces?: MemberSpacesStore,
   ) {
     this.uploadsDir = join(paths.storageRoot, 'uploads');
     this.mailboxDir = join(paths.storageRoot, 'mailbox');
@@ -214,11 +231,9 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
       throw refuse(400, 'checksum_invalid');
     }
 
-    const space = (await this.spacesService.list()).find(
-      (candidate) => candidate.id === spaceId,
-    );
+    const destination = await this.findDestination(spaceId);
+    const space = destination.space;
 
-    if (!space) throw refuse(404, 'space_not_found');
     if (space.maxFileBytes !== null && size > space.maxFileBytes) {
       throw refuse(413, 'file_too_large');
     }
@@ -244,7 +259,26 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
     this.database.transaction((transaction) => {
       const rootId = this.ensureRootDevice(transaction, now);
       const sourceId = this.sourceOf(transaction, caller, rootId);
-      const locationId = this.ensureLocation(transaction, rootId, space);
+      const destinationId = destination.deviceId ?? rootId;
+
+      // A computer taken off the cubicle is nobody to deliver to.
+      if (
+        destination.deviceId !== null &&
+        !transaction
+          .select({ id: devices.id })
+          .from(devices)
+          .where(
+            and(
+              eq(devices.id, destination.deviceId),
+              isNull(devices.revokedAt),
+            ),
+          )
+          .get()
+      ) {
+        throw refuse(404, 'space_not_found');
+      }
+
+      const locationId = this.ensureLocation(transaction, destinationId, space);
       // SQLite hands a sum back as a BigInt. Sizes here fit in a number.
       const held = Number(
         transaction
@@ -269,7 +303,7 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
       if (space.maxBytes !== null && held + size > space.maxBytes) {
         throw refuse(507, 'quota_exceeded');
       }
-      if (space.usage && held + size > space.usage.availableBytes) {
+      if (space.availableBytes !== null && held + size > space.availableBytes) {
         throw refuse(507, 'no_space', 'The disk of the Space has no room');
       }
 
@@ -280,7 +314,7 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
         .values({
           id: transferId,
           sourceDeviceId: sourceId,
-          destinationDeviceId: rootId,
+          destinationDeviceId: destinationId,
           destinationLocationId: locationId,
           destinationRelativePath: name,
           idempotencyKey: upload.id,
@@ -369,6 +403,9 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
         .set({ expiresAt: now + STAGED_HOLD_MS })
         .where(eq(storageReservations.transferId, session.transferId))
         .run();
+      // In the same step: a file is never in the mailbox with nobody to
+      // deliver it.
+      enqueueDelivery(transaction, session.transferId, now);
     });
     this.logger.log(`Upload ${upload.id} is in the mailbox`);
 
@@ -379,6 +416,34 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
         'x-cubik-sha256': sha256,
       },
     };
+  }
+
+  /**
+   * The Space an upload is for: one of this Root's, or one another computer
+   * of the cubicle described in its last hello. That computer may be off: the
+   * file waits in the mailbox until it comes back.
+   */
+  private async findDestination(spaceId: string): Promise<Destination> {
+    const own = (await this.spacesService.list())
+      .filter((candidate) => candidate.id === spaceId)
+      .map((space) => ({
+        deviceId: null,
+        space: {
+          ...space,
+          availableBytes: space.usage?.availableBytes ?? null,
+        },
+      }));
+    const others = (this.memberSpaces?.find(spaceId) ?? []).map(
+      ({ deviceId, space }) => ({ deviceId, space }),
+    );
+    const found: Destination[] = [...own, ...others];
+
+    if (found.length === 0) throw refuse(404, 'space_not_found');
+    // Ids are random, so two computers with the same one is rare, and the
+    // file would not know which of them to go to.
+    if (found.length > 1) throw refuse(409, 'space_ambiguous');
+
+    return found[0];
   }
 
   /** An upload is only its sender's to continue, look at or give up. */
@@ -531,14 +596,15 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * The row that stands for a Space as a place files are kept. A Space lives
-   * on its container, so the row follows it: made the first time a file is
-   * sent there, and brought up to date with its name and its limit.
+   * The row that stands for a Space as a place files are kept, under the
+   * computer it is on. A Space lives on its container, so the row follows it:
+   * made the first time a file is sent there, and brought up to date with its
+   * name and its limit.
    */
   private ensureLocation(
     transaction: Pick<Database, 'select' | 'insert' | 'update'>,
-    rootId: string,
-    space: Space,
+    deviceId: string,
+    space: Destination['space'],
   ): string {
     const volume =
       transaction
@@ -546,14 +612,14 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
         .from(storageVolumes)
         .where(
           and(
-            eq(storageVolumes.deviceId, rootId),
+            eq(storageVolumes.deviceId, deviceId),
             eq(storageVolumes.volumeKey, VOLUME_KEY),
           ),
         )
         .get() ??
       transaction
         .insert(storageVolumes)
-        .values({ id: randomUUID(), deviceId: rootId, volumeKey: VOLUME_KEY })
+        .values({ id: randomUUID(), deviceId, volumeKey: VOLUME_KEY })
         .returning({ id: storageVolumes.id })
         .get();
     const location = transaction

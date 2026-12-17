@@ -3,6 +3,8 @@ import { Module } from '@nestjs/common';
 import { InitializerModule } from './config/initializer/initializer.module';
 import { DatabaseModule } from './db/database.module';
 import { CloudModule } from './modules/cloud/cloud.module';
+import { ControlModule } from './modules/control/control.module';
+import { DeliveriesModule } from './modules/deliveries/deliveries.module';
 import { DevicesModule } from './modules/devices/devices.module';
 import { EventsModule } from './modules/events/events.module';
 import { IdentityModule } from './modules/identity/identity.module';
@@ -27,6 +29,8 @@ import { UploadsModule } from './modules/uploads/uploads.module';
     EventsModule,
     CloudModule,
     UploadsModule,
+    DeliveriesModule,
+    ControlModule,
   ],
 })
 export class AppModule {}

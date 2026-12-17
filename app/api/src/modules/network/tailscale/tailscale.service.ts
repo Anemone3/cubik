@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 
 import { get, request, type IncomingMessage } from 'node:http';
+import type { Socket } from 'node:net';
 import { request as secureRequest } from 'node:https';
 import { connect as connectTls } from 'node:tls';
 
@@ -17,6 +18,19 @@ import { InitializerConfigService } from '../../../config/initializer/initialize
 import { readTailnet, tailnetStatusSchema, type Tailnet } from './tailnet';
 
 const MAX_RESPONSE_LENGTH = 1_048_576;
+
+/** Why a tunnel through tailscaled's proxy could not be opened. */
+export class TunnelError extends Error {
+  constructor(
+    readonly code:
+      'tunnel_timeout' | 'tunnel_failed' | 'tunnel_refused' | 'tls_failed',
+    message: string,
+    cause?: Error,
+  ) {
+    super(message, cause ? { cause } : undefined);
+    this.name = 'TunnelError';
+  }
+}
 
 /** What another machine of the tailnet answered. `body` is `null` when it was not JSON. */
 export interface TailnetResponse {
@@ -183,6 +197,106 @@ export class TailscaleService {
 
         outgoing.once('error', reject);
         outgoing.end(payload);
+      });
+      tunnel.end();
+    });
+  }
+
+  /**
+   * A connection to another machine of the tailnet, for a conversation that
+   * is not one JSON request: a file that streams, or a WebSocket. It goes
+   * through tailscaled's proxy as a tunnel, and for `https:` and `wss:` the
+   * certificate is checked against the machine's Tailscale name before it
+   * is handed over.
+   *
+   * Only opening it is bounded in time. Whoever uses it decides how long it
+   * may stay quiet.
+   */
+  openTunnel(url: URL): Promise<Socket> {
+    const proxy = new URL(
+      this.config.get('TAILNET_PROXY_URL', { infer: true }),
+    );
+    const timeout = this.config.get('TAILSCALE_TIMEOUT_MS', { infer: true });
+    const secure = url.protocol === 'https:' || url.protocol === 'wss:';
+    const port = url.port || (secure ? '443' : '80');
+
+    return new Promise((resolve, reject) => {
+      // Once the proxy answers, the connection is no longer the request's:
+      // destroying the request would leave it open. What has to go is the
+      // TLS over it, when there is one, and the connection itself.
+      let connection: Socket | null = null;
+      let secured: Socket | null = null;
+      let settled = false;
+      const finish = (error: TunnelError | null, result?: Socket) => {
+        if (settled) return;
+
+        settled = true;
+        clearTimeout(timer);
+
+        if (error) {
+          tunnel.destroy();
+          secured?.destroy();
+          connection?.destroy();
+          reject(error);
+        } else {
+          resolve(result as Socket);
+        }
+      };
+      const timer = setTimeout(
+        () =>
+          finish(
+            new TunnelError(
+              'tunnel_timeout',
+              'The tailnet proxy did not answer in time',
+            ),
+          ),
+        timeout,
+      );
+      const tunnel = request({
+        host: proxy.hostname,
+        port: proxy.port || 80,
+        method: 'CONNECT',
+        path: `${url.hostname}:${port}`,
+      });
+
+      tunnel.once('error', (error) =>
+        finish(new TunnelError('tunnel_failed', error.message, error)),
+      );
+      tunnel.once('connect', (answer, socket) => {
+        // Too late: whoever asked was already told it failed.
+        if (settled) {
+          socket.destroy();
+          return;
+        }
+
+        connection = socket;
+
+        if (answer.statusCode !== 200) {
+          finish(
+            new TunnelError(
+              'tunnel_refused',
+              `Tailnet proxy answered ${answer.statusCode}`,
+            ),
+          );
+          return;
+        }
+        if (!secure) {
+          finish(null, socket);
+          return;
+        }
+
+        // Checked against the system's authorities and the machine's own
+        // Tailscale name, which is what its certificate is issued for.
+        const tls = connectTls({ socket, servername: url.hostname });
+        const failed = (error: Error) =>
+          finish(new TunnelError('tls_failed', error.message, error));
+
+        secured = tls;
+        tls.once('error', failed);
+        tls.once('secureConnect', () => {
+          tls.removeListener('error', failed);
+          finish(null, tls);
+        });
       });
       tunnel.end();
     });

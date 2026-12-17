@@ -11,6 +11,7 @@ import { posix } from 'node:path';
 
 import { InitializerConfigService } from '../../config/initializer/initializer.config';
 import { SetupService } from '../setup/setup.service';
+import { AGENT_ENTRY, readAgentBuild } from './agent-build';
 import {
   DockerError,
   DockerService,
@@ -48,11 +49,14 @@ const FOLDER_POLL_MS = 150;
 const LABEL_SPACE = 'dev.cubik.space';
 const LABEL_NETWORK = 'dev.cubik.space.network';
 const LABEL_CONFIG = 'dev.cubik.space.config';
+/** The fingerprint of the agent the container was made to run. */
+const LABEL_AGENT = 'dev.cubik.space.agent';
 
 const STATUS_BY_PROBLEM: Partial<Record<SpaceProblem, HttpStatus>> = {
   not_configured: HttpStatus.CONFLICT,
   path_in_use: HttpStatus.CONFLICT,
   space_not_found: HttpStatus.NOT_FOUND,
+  space_unavailable: HttpStatus.SERVICE_UNAVAILABLE,
   unsupported_os: HttpStatus.NOT_IMPLEMENTED,
   docker_unavailable: HttpStatus.SERVICE_UNAVAILABLE,
   docker_failed: HttpStatus.BAD_GATEWAY,
@@ -79,6 +83,10 @@ export class SpacesService implements OnApplicationBootstrap {
   private readonly strategy: SpaceLocationStrategy | null;
   private readonly image: string;
   private readonly network: string;
+  private agentBuild: Promise<string | null> | null = null;
+
+  /** Where the agent's code is, to know which one this Cubik runs. For tests. */
+  agentEntry = AGENT_ENTRY;
 
   constructor(
     private readonly config: InitializerConfigService,
@@ -98,12 +106,13 @@ export class SpacesService implements OnApplicationBootstrap {
   /**
    * Spaces are told to restart on their own, but one stopped by hand stays
    * stopped. Starting the Root is the user asking for Cubik to be up, so its
-   * Spaces come up with it. Never blocks the Root: Docker may not be there.
+   * Spaces come up with it, and with this version's agent. Never blocks the
+   * Root: Docker may not be there.
    */
   onApplicationBootstrap(): void {
-    void this.startStoppedSpaces().catch((error: unknown) => {
+    void this.startSpaces().catch((error: unknown) => {
       this.logger.warn(
-        `Could not start stopped Spaces: ${error instanceof Error ? error.message : String(error)}`,
+        `Could not start the Spaces: ${error instanceof Error ? error.message : String(error)}`,
       );
     });
   }
@@ -155,11 +164,12 @@ export class SpacesService implements OnApplicationBootstrap {
       path: location.path,
       createdAt: Date.now(),
     };
+    const agentBuild = await this.getAgentBuild();
 
     try {
       await this.docker.createContainer(
         name,
-        this.containerSpec(config, location.source),
+        this.containerSpec(config, location.source, { agentBuild }),
       );
     } catch (error) {
       const problem = this.translate(error);
@@ -171,7 +181,10 @@ export class SpacesService implements OnApplicationBootstrap {
       try {
         await this.docker.createContainer(
           name,
-          this.containerSpec(config, location.source, { folderCreated: true }),
+          this.containerSpec(config, location.source, {
+            folderCreated: true,
+            agentBuild,
+          }),
         );
       } catch (retryError) {
         const retry = this.translate(retryError);
@@ -248,6 +261,32 @@ export class SpacesService implements OnApplicationBootstrap {
     return source;
   }
 
+  /**
+   * Where the agent of a running Space answers, and its secret. Only for this
+   * machine's own calls to it, which deliver files into the folder: none of
+   * it is ever part of an answer.
+   */
+  async getAgent(id: string): Promise<{ url: string; token: string }> {
+    await this.requireSpace(id);
+
+    let details: ContainerDetails;
+
+    try {
+      details = await this.docker.inspectContainer(`${CONTAINER_PREFIX}${id}`);
+    } catch (error) {
+      throw this.translate(error);
+    }
+
+    const address = details.NetworkSettings.Networks[this.network]?.IPAddress;
+    const token = this.readToken(details);
+
+    if (!details.State.Running || !address || !token) {
+      throw new SpaceException('space_unavailable');
+    }
+
+    return { url: `http://${address}:${AGENT_PORT}`, token };
+  }
+
   async followLogs(id: string): Promise<ReadableStream<Uint8Array>> {
     await this.requireSpace(id);
 
@@ -258,9 +297,37 @@ export class SpacesService implements OnApplicationBootstrap {
     }
   }
 
-  private async startStoppedSpaces(): Promise<void> {
+  /**
+   * Brings every Space up. One whose container was made for another agent
+   * than this Cubik's is made again, running or not: a container keeps the
+   * image it was made from, so after an update its agent would stay old and,
+   * for instance, have no way to take deliveries. That restarts the Space,
+   * which takes about a second; its folder, settings and secret stay.
+   */
+  async startSpaces(): Promise<void> {
+    const build = await this.getAgentBuild();
+
     for (const name of await this.listContainerNames()) {
       const details = await this.docker.inspectContainer(name);
+
+      if (build !== null && details.Config.Labels[LABEL_AGENT] !== build) {
+        const rebuilt = await this.recreate(name, details).then(
+          () => true,
+          (error: unknown) => {
+            this.logger.warn(
+              `Could not update Space ${name}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            return false;
+          },
+        );
+
+        if (rebuilt) continue;
+        // Still the old one, if anything: better up as it was than down.
+        if (!details.State.Running) {
+          await this.docker.startContainer(name).catch(() => undefined);
+        }
+        continue;
+      }
       if (details.State.Running) continue;
 
       try {
@@ -305,10 +372,11 @@ export class SpacesService implements OnApplicationBootstrap {
     }
 
     const next = { ...current, ...changes };
+    const agentBuild = await this.getAgentBuild();
     const build = async (config: SpaceConfig) => {
       await this.docker.createContainer(
         name,
-        this.containerSpec(config, source, { token }),
+        this.containerSpec(config, source, { token, agentBuild }),
       );
       await this.docker.startContainer(name);
     };
@@ -513,6 +581,23 @@ export class SpacesService implements OnApplicationBootstrap {
     )?.slice('SPACE_TOKEN='.length);
   }
 
+  /**
+   * The agent this Cubik runs, read once. `null` when its code cannot be
+   * read, which leaves every Space as it is rather than rebuild them all.
+   */
+  private getAgentBuild(): Promise<string | null> {
+    this.agentBuild ??= readAgentBuild(this.agentEntry).catch(
+      (error: unknown) => {
+        this.logger.warn(
+          `Could not read the Space agent: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return null;
+      },
+    );
+
+    return this.agentBuild;
+  }
+
   /** `source` is the folder as Docker mounts it; `config.path` as the user reads it. */
   private containerSpec(
     config: SpaceConfig,
@@ -520,7 +605,12 @@ export class SpacesService implements OnApplicationBootstrap {
     {
       token = randomBytes(32).toString('hex'),
       folderCreated = false,
-    }: { token?: string; folderCreated?: boolean } = {},
+      agentBuild = null,
+    }: {
+      token?: string;
+      folderCreated?: boolean;
+      agentBuild?: string | null;
+    } = {},
   ): object {
     return {
       Image: this.image,
@@ -541,6 +631,7 @@ export class SpacesService implements OnApplicationBootstrap {
         [LABEL_SPACE]: '1',
         [LABEL_NETWORK]: this.network,
         [LABEL_CONFIG]: JSON.stringify(config),
+        ...(agentBuild === null ? {} : { [LABEL_AGENT]: agentBuild }),
       },
       // The image's own check asks for the Root's port, which a Space lacks.
       Healthcheck: { Test: ['NONE'] },

@@ -1,0 +1,72 @@
+import { timingSafeEqual } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+
+import type { IncomingFiles } from './incoming';
+import { routeIncoming } from './incoming-routes';
+
+/** What the agent of a Space needs to answer. */
+export interface AgentOptions {
+  /** The secret the Root presents. Empty means nobody gets in. */
+  token: string;
+  incoming: IncomingFiles;
+  readUsage: () => Promise<unknown>;
+}
+
+/**
+ * Whether a request carries the Space's token. Compared in constant time, so
+ * the answer says nothing about how much of a guess was right.
+ */
+export function isAuthorized(token: string, header: string | undefined) {
+  const expected = Buffer.from(`Bearer ${token}`);
+  const received = Buffer.from(header ?? '');
+
+  return (
+    token.length > 0 &&
+    received.length === expected.length &&
+    timingSafeEqual(received, expected)
+  );
+}
+
+/**
+ * The HTTP side of a Space's agent. Kept apart from the process that starts
+ * it, so what runs in the container is what the tests run.
+ *
+ * Only `/health` answers without the token. Everything that touches the
+ * folder comes after the check, and no answer ever carries the token.
+ */
+export function createAgentHandler({
+  token,
+  incoming,
+  readUsage,
+}: AgentOptions): (request: IncomingMessage, response: ServerResponse) => void {
+  return (request, response) => {
+    const send = (status: number, body: unknown) => {
+      response.writeHead(status, {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+      });
+      response.end(JSON.stringify(body));
+    };
+
+    // Liveness only: it says nothing about the folder, so it needs no token.
+    if (request.url === '/health' && request.method === 'GET') {
+      return send(200, { status: 'ok' });
+    }
+    if (!isAuthorized(token, request.headers.authorization)) {
+      return send(401, { code: 'unauthorized', error: 'unauthorized' });
+    }
+    // Files the Root delivers into this Space. See space/incoming.ts.
+    if (routeIncoming(request, response, incoming)) return;
+    if (request.method !== 'GET') {
+      return send(405, { code: 'method', error: 'method' });
+    }
+    if (request.url === '/usage') {
+      return void readUsage().then(
+        (current) => send(200, current),
+        () => send(500, { code: 'usage', error: 'usage' }),
+      );
+    }
+
+    return send(404, { code: 'not_found', error: 'not_found' });
+  };
+}

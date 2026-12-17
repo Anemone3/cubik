@@ -5,15 +5,19 @@
  * Everything it prints is what the user reads while the Space is created, so
  * the lines are written for a person, in Spanish.
  */
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { readdir, rm, statfs, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 
+import { createAgentHandler } from './agent';
+import { IncomingFiles, PARTIAL_MAX_AGE_MS } from './incoming';
 import { becomeOwnerOf } from './owner';
 
 const MOUNT = '/space';
 const PORT = 7000;
+/** How often partial deliveries nobody finished are looked for. */
+const SWEEP_MS = 60 * 60 * 1000;
 
 const name = process.env.SPACE_NAME ?? 'Espacio';
 const hostPath = process.env.SPACE_HOST_PATH ?? MOUNT;
@@ -85,17 +89,6 @@ async function readUsage() {
   };
 }
 
-function isAuthorized(header: string | undefined): boolean {
-  const expected = Buffer.from(`Bearer ${token}`);
-  const received = Buffer.from(header ?? '');
-
-  return (
-    token.length > 0 &&
-    received.length === expected.length &&
-    timingSafeEqual(received, expected)
-  );
-}
-
 async function main(): Promise<void> {
   say(`Preparando el espacio «${name}».`);
   say(`Carpeta: ${hostPath}`);
@@ -115,31 +108,29 @@ async function main(): Promise<void> {
     `Espacio libre en el disco: ${formatBytes(usage.availableBytes)} de ${formatBytes(usage.totalBytes)}.`,
   );
 
-  const server = createServer((request, response) => {
-    const send = (status: number, body: unknown) => {
-      response.writeHead(status, {
-        'Content-Type': 'application/json',
-        'Cache-Control': 'no-store',
-      });
-      response.end(JSON.stringify(body));
-    };
+  const incoming = new IncomingFiles(MOUNT);
+  const server = createServer(
+    createAgentHandler({ token, incoming, readUsage }),
+  );
+  const sweep = () =>
+    void incoming.sweep(PARTIAL_MAX_AGE_MS).then(
+      (dropped) => {
+        if (dropped > 0) {
+          say(
+            `Se borraron ${dropped} archivo(s) a medio recibir y abandonados.`,
+          );
+        }
+      },
+      () => say('Aviso: no se pudo revisar la carpeta .cubik-incoming.'),
+    );
 
-    if (request.method !== 'GET') return send(405, { error: 'method' });
-    // Liveness only: it says nothing about the folder, so it needs no token.
-    if (request.url === '/health') return send(200, { status: 'ok' });
-    if (!isAuthorized(request.headers.authorization)) {
-      return send(401, { error: 'unauthorized' });
-    }
-    if (request.url === '/usage') {
-      return void readUsage().then(
-        (current) => send(200, current),
-        () => send(500, { error: 'usage' }),
-      );
-    }
+  sweep();
+  setInterval(sweep, SWEEP_MS).unref();
 
-    return send(404, { error: 'not_found' });
-  });
-
+  // A delivery can take longer than the five minutes Node gives a whole
+  // request. What is cut instead is a connection that goes quiet.
+  server.requestTimeout = 0;
+  server.setTimeout(120_000);
   server.listen(PORT, '0.0.0.0', () => say('Espacio listo.'));
 
   // Docker stops containers with SIGTERM; closing promptly avoids the 10 s kill.
