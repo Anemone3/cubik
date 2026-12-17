@@ -4,6 +4,12 @@ export const DEVICE_KINDS = ['phone', 'pc'] as const;
 
 export type DeviceKind = (typeof DEVICE_KINDS)[number];
 
+/**
+ * The kind of the row that stands for the Root itself. It is the sender of
+ * what is uploaded at the machine, and never one of the devices it lists.
+ */
+export const ROOT_DEVICE_KIND = 'root';
+
 export const registerDeviceSchema = z.object({
   kind: z.enum(DEVICE_KINDS),
   name: z.string().trim().min(1).max(60),

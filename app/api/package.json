@@ -28,6 +28,8 @@
     "@nestjs/platform-fastify": "^12.6.2",
     "@nestjs/platform-ws": "^12.7.0",
     "@nestjs/websockets": "^12.7.0",
+    "@tus/file-store": "^2.1.2",
+    "@tus/server": "^2.4.7",
     "better-sqlite3": "^13.2.0",
     "drizzle-orm": "1.0.0-rc.6",
     "qrcode": "^1.5.4",

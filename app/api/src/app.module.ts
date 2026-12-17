@@ -11,6 +11,7 @@ import { SettingsModule } from './modules/settings/settings.module';
 import { SetupModule } from './modules/setup/setup.module';
 import { SpacesModule } from './modules/spaces/spaces.module';
 import { SystemModule } from './modules/system/system.module.js';
+import { UploadsModule } from './modules/uploads/uploads.module';
 
 @Module({
   imports: [
@@ -25,6 +26,7 @@ import { SystemModule } from './modules/system/system.module.js';
     PairingModule,
     EventsModule,
     CloudModule,
+    UploadsModule,
   ],
 })
 export class AppModule {}

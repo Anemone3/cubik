@@ -225,6 +225,56 @@ Cómo funciona:
   al Root por HTTP desde el vigilante, así que un cambio en el Root tarda hasta
   5 s en verse en el miembro.
 
+## Subida de archivos
+
+Un archivo llega primero al Root, entero y verificado, y desde su buzón se
+entrega al espacio de destino. La subida usa el protocolo
+[tus](https://tus.io): va por partes y, si se corta, sigue desde donde quedó.
+Solo un Root recibe archivos.
+
+| Endpoint | Responsabilidad |
+| --- | --- |
+| `POST /uploads` | Crea la subida. Exige `Upload-Length` y, en `Upload-Metadata`, `spaceId` y `filename`; `sha256` es opcional. Responde `Location: uploads/<id>`, relativa a esta ruta |
+| `HEAD /uploads/:id` | Hasta qué byte llegó (`Upload-Offset`) |
+| `PATCH /uploads/:id` | Envía una parte desde `Upload-Offset`, con `Content-Type: application/offset+octet-stream`. Al llegar el último byte responde `X-Cubik-Sha256` y `X-Cubik-Transfer` |
+| `DELETE /uploads/:id` | Abandona la subida y libera el espacio que tenía reservado |
+
+Cómo funciona:
+
+- **Se decide antes del primer byte.** Al crear la subida el Root comprueba el
+  espacio de destino: que exista, el tamaño máximo por archivo, los tipos que
+  admite, su cuota y el espacio libre en su disco y en el del Root. Si no cabe,
+  no se escribe nada. Los errores llevan `code`: `file_too_large` (413),
+  `kind_not_allowed` (415), `quota_exceeded` y `no_space` (507),
+  `space_not_found` (404), `filename_invalid`, `space_required`,
+  `length_required` y `checksum_invalid` (400).
+- **El espacio se reserva en el mismo paso** (`storage_reservations`), dentro
+  de una transacción, así que dos subidas simultáneas no pueden quedarse las
+  dos con el último hueco. La reserva se libera al abandonar la subida y se
+  mantiene mientras el archivo espera en el buzón.
+- **Al completarse** se calcula el SHA-256. Si la subida anunció uno distinto
+  se rechaza con `checksum_mismatch` (460) y se borra. Si coincide, el archivo
+  pasa de `STORAGE_ROOT/uploads` a `STORAGE_ROOT/mailbox` forzando la escritura
+  a disco y renombrando, para que nunca quede a medias. La subida queda en
+  `upload_sessions` y el envío en `transfers`, listo para entregarse.
+- **El nombre nunca es una ruta.** En disco los archivos se llaman con claves
+  que genera el Root. El nombre enviado se guarda como dato y se rechaza si
+  tiene separadores, `..`, caracteres de control o más de 255 caracteres.
+- **Quién sube.** Todavía no hay login: desde el propio equipo, el remitente
+  es el Root; desde la red privada, tiene que ser un dispositivo del cubículo,
+  identificado por Tailscale (`device_not_registered`, 403). Una subida solo la
+  continúa, consulta o abandona quien la empezó (`not_your_upload`, 403).
+- **Subidas abandonadas.** Cada hora se cancelan las que llevan 48 horas sin
+  completarse: se borran sus partes y se libera su reserva.
+
+Límites de esta primera fase:
+
+- El destino solo puede ser un espacio del propio Root. Los espacios de otras
+  PCs llegan con el canal de control (fase 2 de `docs/file-movement.md`).
+- La cuota cuenta lo reservado y lo que espera en el buzón, no lo que ya está
+  dentro de la carpeta del espacio: eso lo dirá el índice (fase 3).
+- El archivo se queda en el buzón. La entrega al espacio es la fase 2.
+
 ## Respaldo en la nube
 
 Cada equipo respalda sus propios espacios en la cuenta de Google Drive del

@@ -81,6 +81,9 @@ Cada fase se entrega con sus tests y sin romper lo anterior.
 
 ### Fase 1. Subida reanudable al buzón del Root
 
+**Hecha.** Vive en `app/api/src/modules/uploads/`; el README la documenta en
+«Subida de archivos», con sus límites.
+
 - `POST/HEAD/PATCH/DELETE /uploads` (tus) en el Root.
 - Validación previa contra el espacio destino y reserva de espacio.
 - Hash SHA-256 al completar; el archivo pasa de `uploads` a `mailbox`.

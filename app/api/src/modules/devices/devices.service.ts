@@ -1,7 +1,7 @@
 import { HttpException, HttpStatus, Injectable } from '@nestjs/common';
 import { InjectDrizzle } from '@nestjs/drizzle';
 
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull, ne } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 
 import type { Database } from '../../db/database';
@@ -14,7 +14,12 @@ import {
 } from '../network/tailscale/tailnet';
 import { TailscaleService } from '../network/tailscale/tailscale.service';
 import { SetupService } from '../setup/setup.service';
-import type { Device, DeviceProblem, RegisterDevice } from './devices.schema';
+import {
+  ROOT_DEVICE_KIND,
+  type Device,
+  type DeviceProblem,
+  type RegisterDevice,
+} from './devices.schema';
 
 const NETWORK_PROVIDER = 'tailscale';
 
@@ -52,7 +57,9 @@ export class DevicesService {
       .select({ device: devices, endpoint: deviceEndpoints })
       .from(devices)
       .leftJoin(deviceEndpoints, eq(deviceEndpoints.deviceId, devices.id))
-      .where(isNull(devices.revokedAt))
+      // The Root has a row of its own, as the sender of what is uploaded at
+      // the machine. It is not one of the devices it lists.
+      .where(and(isNull(devices.revokedAt), ne(devices.kind, ROOT_DEVICE_KIND)))
       .orderBy(asc(devices.createdAt), asc(devices.id))
       .all();
 
