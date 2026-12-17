@@ -27,6 +27,7 @@ const FilePreviewService = await load('modules/files/file-preview.service.js', '
 const FilesController = await load('modules/files/files.controller.js', 'FilesController');
 const FilesService = await load('modules/files/files.service.js', 'FilesService');
 const openSafeFile = await load('space/safe-open.js', 'openSafeFile');
+const readSafeFile = await load('space/safe-open.js', 'readSafeFile');
 const readAgentBuild = await load('modules/spaces/agent-build.js', 'readAgentBuild');
 const FileContentService = await load('modules/files/file-content.service.js', 'FileContentService');
 const FilesModule = await load('modules/files/files.module.js', 'FilesModule');
@@ -291,7 +292,8 @@ test('el worker vence, mata el proceso y no deja preview', async () => {
     );
     assert.ok(pid > 0);
     assert.throws(() => process.kill(pid, 0), (error) => error.code === 'ESRCH');
-    assert.equal(root.sqlite.prepare('select count(*) total from file_previews').get().total, 0);
+    assert.deepEqual(readdirSync(root.space), ['foto.png']);
+    assert.deepEqual(readdirSync(join(root.storageRoot, 'previews')), []);
   } finally { await root.stop(); }
 });
 
@@ -426,9 +428,15 @@ test('HTTP solo acepta la respuesta del equipo dueño', async () => {
       'x-cubik-width': '10',
       'x-cubik-height': '10',
     };
+    root.sqlite
+      .prepare("insert into devices (id, user_id, kind, name, created_at) values ('7a2e3d2f-2c8b-4d58-8e1f-7b2a5a8d3c21', ?, 'pc', 'Atacante', 1)")
+      .run(OWNER);
+    root.sqlite
+      .prepare("insert into device_endpoints (device_id, network_id, address) values ('7a2e3d2f-2c8b-4d58-8e1f-7b2a5a8d3c21', 1, '100.64.0.3')")
+      .run();
     const stranger = await putRaw(
       `${http.base}/files/previews/${request.requestId}`,
-      { ...headers, 'x-test-address': '100.64.0.99' },
+      { ...headers, 'x-test-address': '100.64.0.3' },
       (outgoing) => outgoing.end(bytes),
     );
     assert.equal(stranger.status, 404);
@@ -815,6 +823,166 @@ test('el timeout destruye el cuerpo remoto antes de rechazar al lector', async (
     const acceptError = await accepting;
     assert.equal(acceptError.code, 'preview_timeout');
   } finally {
+    await root.stop();
+  }
+});
+
+test('la lectura completa detecta un cambio posterior en el descriptor', async () => {
+  const scratch = process.env.KIROCREW_SCRATCH ?? tmpdir();
+  const base = mkdtempSync(join(scratch, 'cubik-safe-read-'));
+  const path = join(base, 'file.bin');
+  writeFileSync(path, 'original');
+  try {
+    await assert.rejects(
+      readSafeFile(base, 'file.bin', 100, async () => {
+        writeFileSync(path, 'changed!');
+      }),
+      (error) => error.code === 'file_changed',
+    );
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('si otra generación expulsa la fila recién creada, reintenta una vez', async () => {
+  const root = await harness();
+  root.service.previewCacheBytes = 1;
+  const original = root.service.generate.bind(root.service);
+  let displaced = false;
+  let thumbGenerations = 0;
+  root.service.generate = async (file, variant, signal) => {
+    if (variant === 'thumb') thumbGenerations++;
+    await original(file, variant, signal);
+    if (variant === 'thumb' && !displaced) {
+      displaced = true;
+      await original(file, 'medium', signal);
+    }
+  };
+  try {
+    const preview = await root.service.open(FILE_ID, 'thumb', { via: 'local' });
+    assert.equal((await sharp(await read(preview.stream)).metadata()).format, 'webp');
+    assert.equal(thumbGenerations, 2);
+  } finally {
+    await root.stop();
+  }
+});
+
+test('valida toda la tabla RIFF y exige datos de imagen WebP completos', async () => {
+  const root = await harness({ local: false });
+  const forged = (type, size) => {
+    const bytes = Buffer.alloc(28 + size);
+    bytes.write('RIFF', 0);
+    bytes.writeUInt32LE(bytes.length - 8, 4);
+    bytes.write('WEBP', 8);
+    bytes.write(type, 12);
+    bytes.writeUInt32LE(size, 16);
+    if (type === 'VP8X') {
+      bytes.writeUIntLE(9, 24, 3);
+      bytes.writeUIntLE(9, 27, 3);
+    } else if (type === 'VP8L') {
+      bytes[20] = 0x2f;
+      bytes.writeUInt32LE((9 << 14) | 9, 21);
+    } else {
+      bytes[23] = 0x9d;
+      bytes[24] = 0x01;
+      bytes[25] = 0x2a;
+      bytes.writeUInt16LE(10, 26);
+      bytes.writeUInt16LE(10, 28);
+    }
+    bytes.write('JUNK', 20 + size);
+    bytes.writeUInt32LE(100, 24 + size);
+    return bytes;
+  };
+  const verify = async (bytes, width, height, name) => {
+    const temporary = join(root.storageRoot, 'previews', name);
+    writeFileSync(temporary, bytes);
+    return root.service.verifyTemporary(
+      temporary,
+      sha256(bytes),
+      width,
+      height,
+      bytes.length,
+      'thumb',
+    );
+  };
+  try {
+    for (const [type, size] of [
+      ['VP8X', 10],
+      ['VP8L', 6],
+      ['VP8 ', 10],
+    ]) {
+      const bytes = forged(type, size);
+      await assert.rejects(
+        verify(bytes, 10, 10, `false-${type.trim()}`),
+        (error) => error.code === 'preview_invalid',
+        type,
+      );
+    }
+
+    const alpha = await sharp({
+      create: { width: 12, height: 8, channels: 4, background: '#33669988' },
+    })
+      .webp()
+      .toBuffer();
+    const lossless = await sharp({
+      create: { width: 9, height: 7, channels: 3, background: 'green' },
+    })
+      .webp({ lossless: true })
+      .toBuffer();
+    const frames = Buffer.concat([
+      Buffer.alloc(6 * 4 * 4, 0xff),
+      Buffer.alloc(6 * 4 * 4, 0x00),
+    ]);
+    const animated = await sharp(frames, {
+      raw: { width: 6, height: 8, channels: 4 },
+    })
+      .webp({ pageHeight: 4, loop: 0, delay: [10, 10] })
+      .toBuffer();
+
+    for (const [name, bytes] of [
+      ['alpha', alpha],
+      ['lossless', lossless],
+      ['animated', animated],
+    ]) {
+      const metadata = await sharp(bytes, { animated: true }).metadata();
+      const answer = await verify(bytes, metadata.width, metadata.pageHeight ?? metadata.height, name);
+      assert.deepEqual(
+        [answer.width, answer.height],
+        [metadata.width, metadata.pageHeight ?? metadata.height],
+        name,
+      );
+    }
+  } finally {
+    await root.stop();
+  }
+});
+
+test('HTTP responde 413 y cierra un cuerpo chunked que supera 12 MiB', async () => {
+  const root = await harness({ local: false });
+  const http = await httpHarness(root);
+  const requested = captureRemote(root);
+  const opening = root.service.open(FILE_ID, 'thumb', { via: 'local' });
+  try {
+    const previewRequest = await requested;
+    const response = await putRaw(
+      `${http.base}/files/previews/${previewRequest.requestId}`,
+      {
+        'x-test-address': ADDRESS,
+        'x-cubik-sha256': '0'.repeat(64),
+        'x-cubik-width': '1',
+        'x-cubik-height': '1',
+      },
+      (outgoing) => {
+        const chunk = Buffer.alloc(1024 * 1024);
+        for (let index = 0; index < 13; index++) outgoing.write(chunk);
+        outgoing.end();
+      },
+    );
+    assert.equal(response.status, 413);
+    assert.equal(response.connection, 'close');
+    await assert.rejects(opening, (error) => error.code === 'preview_too_large');
+  } finally {
+    await http.stop();
     await root.stop();
   }
 });

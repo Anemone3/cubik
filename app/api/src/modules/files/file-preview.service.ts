@@ -236,6 +236,7 @@ export class FilePreviewService implements OnModuleInit, OnModuleDestroy {
         row = this.row(file.versionId, variant);
       }
       if (!row) {
+        if (attempt === 0) continue;
         throw new FilesException(
           'preview_failed',
           HttpStatus.SERVICE_UNAVAILABLE,
@@ -892,41 +893,103 @@ function webpDimensions(
   bytes: Buffer,
 ): { width: number; height: number } | null {
   if (
-    bytes.length < 30 ||
+    bytes.length < 20 ||
     bytes.toString('ascii', 0, 4) !== 'RIFF' ||
     bytes.readUInt32LE(4) + 8 !== bytes.length ||
     bytes.toString('ascii', 8, 12) !== 'WEBP'
-  )
+  ) {
     return null;
-  const chunk = bytes.toString('ascii', 12, 16);
-  if (chunk === 'VP8X') {
-    return {
-      width: 1 + bytes.readUIntLE(24, 3),
-      height: 1 + bytes.readUIntLE(27, 3),
-    };
   }
-  if (chunk === 'VP8L') {
-    if (bytes[20] !== 0x2f || bytes.length < 25) return null;
-    const bits = bytes.readUInt32LE(21);
+
+  let offset = 12;
+  let canvas: { width: number; height: number } | null = null;
+  let image: { width: number; height: number } | null = null;
+  let hasImage = false;
+
+  while (offset < bytes.length) {
+    if (offset + 8 > bytes.length) return null;
+    const kind = bytes.toString('ascii', offset, offset + 4);
+    const size = bytes.readUInt32LE(offset + 4);
+    const start = offset + 8;
+    const end = start + size;
+    const paddedEnd = end + (size & 1);
+    if (end > bytes.length || paddedEnd > bytes.length) return null;
+
+    if (kind === 'VP8X') {
+      if (size < 10) return null;
+      canvas = {
+        width: 1 + bytes.readUIntLE(start + 4, 3),
+        height: 1 + bytes.readUIntLE(start + 7, 3),
+      };
+    } else if (kind === 'VP8 ' || kind === 'VP8L') {
+      const dimensions = imageChunkDimensions(bytes, kind, start, size);
+      if (!dimensions) return null;
+      image ??= dimensions;
+      hasImage = true;
+    } else if (kind === 'ANMF') {
+      if (size < 16 || !animatedFrameHasImage(bytes, start + 16, end)) {
+        return null;
+      }
+      hasImage = true;
+    }
+
+    offset = paddedEnd;
+  }
+
+  if (offset !== bytes.length || !hasImage) return null;
+  return canvas ?? image;
+}
+
+function imageChunkDimensions(
+  bytes: Buffer,
+  kind: 'VP8 ' | 'VP8L',
+  start: number,
+  size: number,
+): { width: number; height: number } | null {
+  if (kind === 'VP8L') {
+    if (size <= 5 || bytes[start] !== 0x2f) return null;
+    const bits = bytes.readUInt32LE(start + 1);
     return {
       width: 1 + (bits & 0x3fff),
       height: 1 + ((bits >>> 14) & 0x3fff),
     };
   }
-  if (chunk === 'VP8 ') {
-    if (
-      bytes.length < 30 ||
-      bytes[23] !== 0x9d ||
-      bytes[24] !== 0x01 ||
-      bytes[25] !== 0x2a
-    )
-      return null;
-    return {
-      width: bytes.readUInt16LE(26) & 0x3fff,
-      height: bytes.readUInt16LE(28) & 0x3fff,
-    };
+  if (
+    size <= 10 ||
+    bytes[start + 3] !== 0x9d ||
+    bytes[start + 4] !== 0x01 ||
+    bytes[start + 5] !== 0x2a
+  ) {
+    return null;
   }
-  return null;
+  return {
+    width: bytes.readUInt16LE(start + 6) & 0x3fff,
+    height: bytes.readUInt16LE(start + 8) & 0x3fff,
+  };
+}
+
+function animatedFrameHasImage(
+  bytes: Buffer,
+  start: number,
+  frameEnd: number,
+): boolean {
+  let offset = start;
+  let found = false;
+  while (offset < frameEnd) {
+    if (offset + 8 > frameEnd) return false;
+    const kind = bytes.toString('ascii', offset, offset + 4);
+    const size = bytes.readUInt32LE(offset + 4);
+    const data = offset + 8;
+    const end = data + size;
+    const paddedEnd = end + (size & 1);
+    if (end > frameEnd || paddedEnd > frameEnd) return false;
+    if (kind === 'VP8 ' || kind === 'VP8L') {
+      if (!imageChunkDimensions(bytes, kind, data, size)) return false;
+      found = true;
+    }
+    offset = paddedEnd;
+  }
+  return offset === frameEnd && found;
 }
 
 function abortError(): FilesException {

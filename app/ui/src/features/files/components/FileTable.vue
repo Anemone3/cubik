@@ -30,8 +30,12 @@ const selected = defineModel<string[]>('selected', { required: true })
 
 const failedThumbnails = ref(new Set<string>())
 
-function thumbnailFailed(id: string): void {
-  failedThumbnails.value = new Set(failedThumbnails.value).add(id)
+function thumbnailKey(file: FileEntry): string {
+  return `${file.id}:${file.version}`
+}
+
+function thumbnailFailed(file: FileEntry): void {
+  failedThumbnails.value = new Set(failedThumbnails.value).add(thumbnailKey(file))
 }
 
 const storageNames = computed(
@@ -91,12 +95,12 @@ function toggle(id: string, checked: boolean): void {
                 class="flex size-8 shrink-0 items-center justify-center rounded-sm bg-panel text-fg-muted"
               >
                 <img
-                  v-if="isPreviewableImage(file) && !failedThumbnails.has(file.id)"
+                  v-if="isPreviewableImage(file) && !failedThumbnails.has(thumbnailKey(file))"
                   :src="filePreviewUrl(file.id, 'thumb', file.version)"
                   :alt="''"
                   loading="lazy"
                   class="size-8 rounded-sm object-cover"
-                  @error="thumbnailFailed(file.id)"
+                  @error="thumbnailFailed(file)"
                 />
                 <Icon v-else :path="FILE_KINDS[file.kind].iconPath" class="size-4" />
               </span>

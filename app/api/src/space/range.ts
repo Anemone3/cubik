@@ -59,7 +59,8 @@ export async function readSpaceRange(
     const after = await opened.handle.stat();
     if (
       after.size !== opened.size ||
-      Math.trunc(after.mtimeMs) !== opened.modifiedAt
+      Math.trunc(after.mtimeMs) !== opened.modifiedAt ||
+      after.ino !== opened.inode
     ) {
       throw new RangeReadError('file_changed');
     }

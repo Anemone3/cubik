@@ -653,9 +653,10 @@ arrancar se quitan temporales, huérfanos y filas sin objeto. Una versión nueva
 o un archivo eliminado borra sus vistas.
 
 Si `Content-Length` ya supera 12 MiB se responde 413 sin leer el cuerpo. Si el
-cuerpo supera el límite mientras se lee, la conexión se corta y no hay una
-respuesta HTTP. Un cuerpo que no termina se destruye al vencer el tiempo y se
-cierra su temporal.
+cuerpo supera el límite mientras se lee, también se responde 413 con
+`Connection: close`; el resto del cuerpo no se lee y la conexión no se
+reutiliza. Un cuerpo que no termina se destruye al vencer el tiempo y se cierra
+su temporal.
 
 Las respuestas son `image/webp`, llevan `nosniff`, CSP `sandbox` y disposición
 inline. Sin la dueña se sirve lo ya guardado; si no existe responde

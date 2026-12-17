@@ -14,6 +14,7 @@ export interface SafeOpenFile {
   handle: FileHandle;
   size: number;
   modifiedAt: number;
+  inode: number;
 }
 
 /** Opens one indexed file and verifies the opened descriptor stayed in root. */
@@ -57,6 +58,7 @@ export async function openSafeFile(
       handle,
       size: details.size,
       modifiedAt: Math.trunc(details.mtimeMs),
+      inode: details.ino,
     };
   } catch (error) {
     await handle.close().catch(() => undefined);
@@ -69,6 +71,7 @@ export async function readSafeFile(
   root: string,
   path: string,
   maxBytes: number,
+  afterRead?: () => Promise<void>,
 ): Promise<{ bytes: Buffer; size: number; modifiedAt: number }> {
   const opened = await openSafeFile(root, path);
   try {
@@ -86,6 +89,15 @@ export async function readSafeFile(
       );
       if (answer.bytesRead === 0) throw new SafeOpenError('file_changed');
       offset += answer.bytesRead;
+    }
+    await afterRead?.();
+    const after = await opened.handle.stat();
+    if (
+      after.size !== opened.size ||
+      Math.trunc(after.mtimeMs) !== opened.modifiedAt ||
+      after.ino !== opened.inode
+    ) {
+      throw new SafeOpenError('file_changed');
     }
     return { bytes, size: opened.size, modifiedAt: opened.modifiedAt };
   } finally {

@@ -7,9 +7,9 @@ referencias «§N» son secciones del documento de diseño. Actualizado el
 
 ## 0. Cerrar lo que está abierto
 
-- [ ] **Repetir la segunda revisión independiente de la Fase 5.** Se lanzó,
-      pero su resultado se perdió: no hay veredicto. La primera revisión
-      rechazó la fase y sus hallazgos se corrigieron.
+- [ ] **Espacios de otras computadoras en el Root.** La pantalla Espacios de
+      un Root solo lista los suyos. Los de un miembro llegan al Root y cuentan
+      en Archivos, pero no se ven como espacios en ninguna pantalla.
 - [ ] **Comprobar `sharp` dentro del contenedor del espacio.** Las miniaturas
       se generan ahí. Nadie ha arrancado un contenedor real para confirmar que
       el binario nativo está en la imagen; si falta, ninguna miniatura

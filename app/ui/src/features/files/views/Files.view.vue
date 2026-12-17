@@ -49,9 +49,11 @@ const sort = ref<string>('modified')
 const selected = ref<string[]>([])
 const viewed = ref<FileEntry | null>(null)
 const previewFailed = ref(false)
+const originalFailed = ref(false)
 
 watch(viewed, () => {
   previewFailed.value = false
+  originalFailed.value = false
 })
 
 const storages = computed(() => store.library.data?.storages ?? [])
@@ -221,10 +223,11 @@ const usedLabel = computed(() =>
           @error="previewFailed = true"
         />
         <img
-          v-else-if="isPreviewableImage(viewed)"
+          v-else-if="isPreviewableImage(viewed) && !originalFailed"
           :src="fileContentUrl(viewed.id)"
           :alt="viewed.name"
           class="max-h-[75vh] w-full object-contain"
+          @error="originalFailed = true"
         />
         <div
           v-else-if="viewed.kind === 'images'"
