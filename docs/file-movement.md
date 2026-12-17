@@ -202,12 +202,44 @@ Límites que quedan:
 
 ### Fase 4. Lectura por rangos y caché de bloques
 
-- `GET /files/:id/content` con `Range`, `file.pull` y traslado por HTTP.
-- Caché de bloques con límite, expulsión del menos usado y archivos fijados.
+**Hecha.** La lectura y la caché viven en `app/api/src/modules/files/`; el
+agente del Space aporta la lectura confinada y el README documenta endpoints,
+mensajes, códigos y límites.
+
+- `GET /files/:id/content` responde 200/206 con rangos, tipo y disposición
+  seguros. En un miembro, el dashboard lo lee como stream a través de su Root.
+- Cada versión se divide en bloques de 4 MiB bajo `STORAGE_ROOT/cache`. Se
+  verifican con SHA-256, se escriben en temporal, se fuerzan y se renombran.
+- Un bloque ausente se lee por el agente local o se pide a la PC dueña con
+  `file.pull`; la PC devuelve los bytes por HTTP. Dos lectores comparten el
+  mismo pull, un corte se reintenta y hay tiempo y concurrencia acotados.
+- La expulsión es LRU, respeta bloques en uso y una versión nueva invalida la
+  anterior. Sin la dueña se sirve lo cacheado; el listado dice `cached` solo si
+  está cacheado el archivo completo.
+- La UI descarga y muestra imágenes, audio y video con elementos nativos.
 
 Hecho cuando: un video se reproduce y permite saltar sin bajar el archivo
 entero; con la PC apagada se sirve lo que hay en caché; dos lectores del mismo
 bloque provocan una sola petición a la PC.
+
+Límites que quedan:
+
+- Falta comprobar reproducción y seek en un navegador y el traslado por
+  Tailscale entre dos computadoras reales; los tests usan agentes, carpetas,
+  SQLite, streams y dobles del canal en un solo equipo.
+- Se atiende el primer rango de una petición; no hay respuesta multipart. No
+  hay precarga deliberada, pero el búfer del stream puede pedir como máximo un
+  bloque siguiente antes de observar el cierre. Un pull ya iniciado termina y
+  deja su bloque en caché.
+- Una versión se identifica por tamaño y fecha de modificación. Si un programa
+  cambia bytes conservando ambos valores durante una lectura, se pueden servir
+  bloques de antes y después del cambio.
+- Una caché parcial aparece `unavailable`, aunque sus bloques presentes sí se
+  sirven. `cached` significa que está la versión completa.
+- Si todos los bloques candidatos están en uso, la caché puede superar el
+  límite mientras terminan esas lecturas y vuelve a expulsar al liberarlos.
+- No hay archivos fijados: `pinned_files` exige un usuario autenticado y aún
+  no existe login. No se asigna el pin al primer usuario fingiendo identidad.
 
 ### Fase 5. Miniaturas y vistas previas
 

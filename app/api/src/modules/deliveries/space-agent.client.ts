@@ -138,6 +138,49 @@ export class SpaceAgentClient implements IncomingTarget {
     await this.call('DELETE', `/incoming/${id}`);
   }
 
+  async readRange(input: {
+    path: string;
+    start: number;
+    end: number;
+    size: number;
+    modifiedAt: number;
+  }): Promise<{ stream: IncomingMessage; sha256: string }> {
+    const query = new URLSearchParams({
+      path: input.path,
+      start: String(input.start),
+      end: String(input.end),
+      size: String(input.size),
+      modifiedAt: String(input.modifiedAt),
+    });
+
+    return new Promise((resolve, reject) => {
+      const outgoing = request(new URL(`/content?${query}`, this.agent.url), {
+        method: 'GET',
+        headers: { authorization: `Bearer ${this.agent.token}` },
+      });
+      outgoing.setTimeout(IDLE_MS, () => outgoing.destroy());
+      outgoing.once('response', (response) => {
+        const checksum = response.headers['x-cubik-sha256'];
+        if (
+          response.statusCode !== 200 ||
+          typeof checksum !== 'string' ||
+          !/^[a-f0-9]{64}$/.test(checksum)
+        ) {
+          void readAnswer(response).then(
+            (body) => reject(answerError(response.statusCode ?? 0, body)),
+            () => reject(new DeliveryError('space_answer_invalid', 'retry')),
+          );
+          return;
+        }
+        resolve({ stream: response, sha256: checksum });
+      });
+      outgoing.once('error', () =>
+        reject(new DeliveryError('space_unreachable', 'waiting')),
+      );
+      outgoing.end();
+    });
+  }
+
   /**
    * One request to the agent. Resolves with its JSON when it says 200,
    * throws a `DeliveryError` with its `code` otherwise. A Space that does

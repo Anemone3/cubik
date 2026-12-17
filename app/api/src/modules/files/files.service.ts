@@ -20,6 +20,7 @@ import {
 } from '../../config/initializer/initializer.paths';
 import type { Database } from '../../db/database';
 import {
+  cacheEntries,
   deviceEndpoints,
   devices,
   fileLocations,
@@ -146,6 +147,7 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(FilesService.name);
   private readonly localStatePath: string;
   private readonly cursorStatePath: string;
+  private readonly cacheDir: string;
   private connectivity: Connectivity | null = null;
   private localState: LocalState | null = null;
   private cursorState: CursorState | null = null;
@@ -170,6 +172,7 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
   ) {
     this.localStatePath = join(paths.dataDir, 'file-index-local.json');
     this.cursorStatePath = join(paths.dataDir, 'file-index-cursors.json');
+    this.cacheDir = join(paths.storageRoot ?? paths.dataDir, 'cache');
     deliveries.attachIndex(this);
     deliveries.onDelivered((deviceId) => {
       if (
@@ -468,6 +471,7 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
         extension: files.extension,
         modifiedAt: files.modifiedAt,
         createdAt: fileVersions.createdAt,
+        versionId: fileVersions.id,
         sizeBytes: fileVersions.sizeBytes,
         mimeType: fileVersions.mimeType,
         path: fileLocations.relativePath,
@@ -492,6 +496,31 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
       .limit(input.pageSize)
       .offset(start)
       .all();
+    const cachedByVersion =
+      rows.length === 0
+        ? new Map<number, number>()
+        : new Map(
+            this.database
+              .select({
+                versionId: cacheEntries.versionId,
+                bytes: sql<
+                  number | bigint
+                >`coalesce(sum(${cacheEntries.sizeBytes}), 0)`,
+              })
+              .from(cacheEntries)
+              .where(
+                and(
+                  inArray(
+                    cacheEntries.versionId,
+                    rows.map((row) => row.versionId),
+                  ),
+                  isNull(cacheEntries.invalidatedAt),
+                ),
+              )
+              .groupBy(cacheEntries.versionId)
+              .all()
+              .map((entry) => [entry.versionId, Number(entry.bytes)]),
+          );
 
     return {
       items: rows.map((row) => {
@@ -509,7 +538,11 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
           sizeBytes: row.sizeBytes,
           uploadedAt: row.createdAt,
           modifiedAt: row.modifiedAt,
-          state: this.fileState(storageItem),
+          state: this.fileState(
+            storageItem,
+            row.sizeBytes,
+            cachedByVersion.get(row.versionId) ?? 0,
+          ),
         };
       }),
       page: input.page,
@@ -829,6 +862,28 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
     if (existing) {
       fileId = existing.id;
       versionNumber = (existing.versionNumber ?? 0) + 1;
+      if (existing.versionId !== null) {
+        const oldBlocks = transaction
+          .select({ id: cacheEntries.id, key: cacheEntries.objectKey })
+          .from(cacheEntries)
+          .where(
+            and(
+              eq(cacheEntries.versionId, existing.versionId),
+              isNull(cacheEntries.invalidatedAt),
+            ),
+          )
+          .all();
+        for (const block of oldBlocks) {
+          transaction
+            .update(cacheEntries)
+            .set({ invalidatedAt: now })
+            .where(eq(cacheEntries.id, block.id))
+            .run();
+          void rm(join(this.cacheDir, block.key), { force: true }).catch(
+            (error: unknown) => this.logger.warn(errorText(error)),
+          );
+        }
+      }
       transaction
         .update(fileVersions)
         .set({ isCurrent: false })
@@ -936,6 +991,28 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
       .where(and(eq(files.uid, uid), isNull(files.deletedAt)))
       .get();
     if (!entry) return false;
+
+    const blocks = transaction
+      .select({ id: cacheEntries.id, key: cacheEntries.objectKey })
+      .from(cacheEntries)
+      .innerJoin(fileVersions, eq(fileVersions.id, cacheEntries.versionId))
+      .where(
+        and(
+          eq(fileVersions.fileId, entry.id),
+          isNull(cacheEntries.invalidatedAt),
+        ),
+      )
+      .all();
+    for (const block of blocks) {
+      transaction
+        .update(cacheEntries)
+        .set({ invalidatedAt: now })
+        .where(eq(cacheEntries.id, block.id))
+        .run();
+      void rm(join(this.cacheDir, block.key), { force: true }).catch(
+        (error: unknown) => this.logger.warn(errorText(error)),
+      );
+    }
 
     transaction
       .update(files)
@@ -1120,7 +1197,11 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
     );
   }
 
-  private fileState(storage: StorageListItem): FileState {
+  private fileState(
+    storage: StorageListItem,
+    sizeBytes: number,
+    cachedBytes: number,
+  ): FileState {
     const device = this.database
       .select({ id: devices.id, kind: devices.kind })
       .from(storageVolumes)
@@ -1134,7 +1215,8 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
     const connected =
       device?.kind === ROOT_DEVICE_KIND ||
       (device ? this.connectivity?.isConnected(device.id) === true : false);
-    return connected && storage.state === 'ready' ? 'live' : 'unavailable';
+    if (connected && storage.state === 'ready') return 'live';
+    return cachedBytes === sizeBytes ? 'cached' : 'unavailable';
   }
 
   private async readLocalState(): Promise<LocalState> {

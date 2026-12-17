@@ -35,6 +35,7 @@ import {
   ControlError,
   ControlPeer,
   fileFailedAckSchema,
+  filePullSchema,
   HEARTBEAT_MS,
   indexDeltaAckSchema,
   MAX_MESSAGE_BYTES,
@@ -299,6 +300,15 @@ export class ControlClient implements OnApplicationBootstrap, OnModuleDestroy {
     type: string;
     data: unknown;
   }): Promise<unknown> {
+    if (type === 'file.pull') {
+      const pull = filePullSchema.safeParse(data);
+      if (!pull.success)
+        return Promise.reject(new ControlError('message_invalid'));
+      void this.sendPull(pull.data).catch((error: unknown) =>
+        this.logger.warn(`File pull: ${errorText(error)}`),
+      );
+      return Promise.resolve({});
+    }
     if (type !== 'file.available') {
       return Promise.reject(new ControlError('type_unknown'));
     }
@@ -325,6 +335,52 @@ export class ControlClient implements OnApplicationBootstrap, OnModuleDestroy {
     }
 
     return Promise.resolve({});
+  }
+
+  private async sendPull(pull: {
+    pullId: string;
+    spaceId: string;
+    path: string;
+    start: number;
+    end: number;
+    size: number;
+    modifiedAt: number;
+  }): Promise<void> {
+    const link = this.rootLink.get();
+    if (!link) throw new ControlError('not_a_member');
+    const agent = new SpaceAgentClient(await this.agentOf(pull.spaceId));
+    const range = await agent.readRange(pull);
+    const url = new URL(`${link.apiUrl}/files/pulls/${pull.pullId}`);
+    const tunnel = await this.tailscaleService.openTunnel(url);
+
+    await new Promise<void>((resolve, reject) => {
+      const outgoing = request(
+        {
+          method: 'PUT',
+          host: url.hostname,
+          path: url.pathname,
+          headers: {
+            host: url.host,
+            'content-type': 'application/octet-stream',
+            'content-length': String(pull.end - pull.start),
+            'x-cubik-sha256': range.sha256,
+          },
+          createConnection: () => tunnel,
+        },
+        (response) => {
+          response.resume();
+          response.once('end', () =>
+            response.statusCode === 204
+              ? resolve()
+              : reject(new ControlError('pull_refused')),
+          );
+        },
+      );
+      outgoing.setTimeout(DOWNLOAD_IDLE_MS, () => outgoing.destroy());
+      outgoing.once('error', reject);
+      range.stream.once('error', reject);
+      range.stream.pipe(outgoing);
+    });
   }
 
   /** Takes one file into one of this computer's Spaces and says how it went. */

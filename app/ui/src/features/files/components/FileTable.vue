@@ -3,13 +3,27 @@ import { computed } from 'vue'
 
 import { formatBytes } from '@/shared/lib/format'
 import Icon from '@/shared/ui/Icon.vue'
+import { ICON } from '@/shared/ui/icons'
 
+import { fileContentUrl } from '../files.api'
 import { FILE_KINDS } from '../files.kinds'
 import type { FileEntry, Storage } from '../files.models'
+import FileActionButton from './FileActionButton.vue'
 import FileCheckbox from './FileCheckbox.vue'
 
 /** The files as rows. Filtering and ordering belong to whoever hands them over. */
 const props = defineProps<{ files: FileEntry[]; storages: Storage[] }>()
+const emit = defineEmits<{ view: [file: FileEntry] }>()
+
+function canView(file: FileEntry): boolean {
+  const extension = file.extension ?? ''
+
+  return (
+    (file.kind === 'images' && ['jpg', 'jpeg', 'png', 'gif', 'webp'].includes(extension)) ||
+    (file.kind === 'videos' && ['mp4', 'webm'].includes(extension)) ||
+    (file.kind === 'audio' && ['mp3', 'wav', 'ogg', 'flac'].includes(extension))
+  )
+}
 
 /** The ids of the selected files. */
 const selected = defineModel<string[]>('selected', { required: true })
@@ -48,6 +62,7 @@ function toggle(id: string, checked: boolean): void {
           <th scope="col" class="hidden px-3 py-3 font-medium md:table-cell">Categoría</th>
           <th scope="col" class="px-3 py-3 font-medium">Estado</th>
           <th scope="col" class="py-3 pr-4 pl-3 font-medium">Espacio</th>
+          <th scope="col" class="py-3 pr-4 pl-3 text-right font-medium">Acciones</th>
         </tr>
       </thead>
       <tbody>
@@ -100,6 +115,25 @@ function toggle(id: string, checked: boolean): void {
           </td>
           <td class="py-3 pr-4 pl-3 whitespace-nowrap text-fg-muted">
             {{ storageNames.get(file.storageId) ?? '—' }}
+          </td>
+          <td class="py-3 pr-4 pl-3">
+            <div class="flex justify-end gap-1">
+              <FileActionButton
+                v-if="canView(file)"
+                label="Ver"
+                icon="search"
+                @click="emit('view', file)"
+              />
+              <a
+                :href="fileContentUrl(file.id)"
+                :download="file.name"
+                class="inline-flex size-9 items-center justify-center rounded-sm hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg"
+                :aria-label="`Descargar ${file.name}`"
+                :title="`Descargar ${file.name}`"
+              >
+                <Icon :path="ICON.download" class="size-4" />
+              </a>
+            </div>
           </td>
         </tr>
       </tbody>

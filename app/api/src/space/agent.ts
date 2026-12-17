@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { IncomingFiles } from './incoming';
 import type { IndexedFile } from '../modules/control/control.protocol';
 import { routeIncoming } from './incoming-routes';
+import { RangeReadError, type RangeRead } from './range';
 
 /** What the agent of a Space needs to answer. */
 export interface AgentOptions {
@@ -12,6 +13,13 @@ export interface AgentOptions {
   incoming: IncomingFiles;
   readUsage: () => Promise<unknown>;
   readIndex: () => Promise<IndexedFile[]>;
+  readRange?: (input: {
+    path: string;
+    start: number;
+    end: number;
+    size: number;
+    modifiedAt: number;
+  }) => Promise<RangeRead>;
 }
 
 /**
@@ -41,6 +49,7 @@ export function createAgentHandler({
   incoming,
   readUsage,
   readIndex,
+  readRange,
 }: AgentOptions): (request: IncomingMessage, response: ServerResponse) => void {
   return (request, response) => {
     const send = (status: number, body: unknown) => {
@@ -60,6 +69,46 @@ export function createAgentHandler({
     }
     // Files the Root delivers into this Space. See space/incoming.ts.
     if (routeIncoming(request, response, incoming)) return;
+    if (
+      request.method === 'GET' &&
+      request.url?.startsWith('/content?') &&
+      readRange
+    ) {
+      const url = new URL(request.url, 'http://space');
+      const input = {
+        path: url.searchParams.get('path') ?? '',
+        start: Number(url.searchParams.get('start')),
+        end: Number(url.searchParams.get('end')),
+        size: Number(url.searchParams.get('size')),
+        modifiedAt: Number(url.searchParams.get('modifiedAt')),
+      };
+      return void readRange(input).then(
+        ({ bytes, sha256 }) => {
+          response.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': String(bytes.length),
+            'X-Cubik-Sha256': sha256,
+            'Cache-Control': 'no-store',
+          });
+          response.end(bytes);
+        },
+        (error: unknown) =>
+          send(
+            error instanceof RangeReadError && error.code === 'range_invalid'
+              ? 416
+              : error instanceof RangeReadError &&
+                  (error.code === 'path_invalid' ||
+                    error.code === 'path_symlink')
+                ? 400
+                : 409,
+            {
+              code:
+                error instanceof RangeReadError ? error.code : 'read_failed',
+              error: 'refused',
+            },
+          ),
+      );
+    }
     if (request.method !== 'GET') {
       return send(405, { code: 'method', error: 'method' });
     }

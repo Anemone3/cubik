@@ -21,6 +21,10 @@ import {
 import { deviceOfCaller } from '../deliveries/delivery-jobs';
 import { DevicesService } from '../devices/devices.service';
 import { MemberSpacesStore } from '../deliveries/member-spaces.store';
+import {
+  FileContentService,
+  type FilePull,
+} from '../files/file-content.service';
 import { FilesException, FilesService } from '../files/files.service';
 import {
   CLOSE_POLICY,
@@ -89,11 +93,13 @@ export class ControlHub
     private readonly memberSpaces: MemberSpacesStore,
     private readonly files?: FilesService,
     private readonly devices?: DevicesService,
+    private readonly content?: FileContentService,
   ) {}
 
   onModuleInit(): void {
     this.deliveries.attachRemote(this);
     this.files?.attachConnectivity(this);
+    this.content?.attachRemote(this);
     this.devices?.onRemoved((deviceId) => this.revoke(deviceId));
     this.heartbeat = setInterval(() => this.beat(), this.heartbeatMs);
     this.heartbeat.unref();
@@ -205,6 +211,21 @@ export class ControlHub
       throw new DeliveryError(
         code,
         code === 'disconnected' || code === 'ack_timeout' ? 'waiting' : 'retry',
+      );
+    }
+  }
+
+  async pull(deviceId: string, pull: FilePull): Promise<void> {
+    const session = this.sessions.get(deviceId);
+    if (!session || !this.isConnected(deviceId)) {
+      throw new DeliveryError('owner_offline', 'waiting');
+    }
+    try {
+      await session.peer.request('file.pull', pull);
+    } catch (error) {
+      throw new DeliveryError(
+        error instanceof ControlError ? error.code : 'pull_failed',
+        'retry',
       );
     }
   }

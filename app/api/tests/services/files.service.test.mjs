@@ -828,3 +828,64 @@ test('El listado acepta solo llamadas locales o dispositivos registrados del cub
     await root.stop();
   }
 });
+
+test('GET /files agrupa los bytes cacheados de toda la página en una consulta', () => {
+  const source = readFileSync(
+    join(import.meta.dirname, '../../src/modules/files/files.service.ts'),
+    'utf8',
+  );
+
+  assert.match(source, /\.groupBy\(cacheEntries\.versionId\)/);
+  const state = source.slice(source.indexOf('private fileState('));
+  assert.doesNotMatch(state, /\.from\(cacheEntries\)/);
+});
+
+test('Borrar un archivo del índice invalida y quita sus bloques de caché', async () => {
+  const root = await createHarness();
+  const epoch = randomUUID();
+  const cacheDir = join(root.dataDir, 'cache');
+  mkdirSync(cacheDir);
+  try {
+    await root.service.applyDelta(MEMBER_ID, {
+      spaceId: MEMBER_SPACE,
+      epoch,
+      cursor: 1,
+      full: true,
+      complete: true,
+      changes: [
+        {
+          kind: 'upsert',
+          file: { path: 'borrable.bin', sizeBytes: 4, modifiedAt: 1 },
+        },
+      ],
+    });
+    const versionId = root.sqlite
+      .prepare('select id from file_versions where is_current = 1')
+      .get().id;
+    writeFileSync(join(cacheDir, 'cachedblock'), 'data');
+    root.sqlite
+      .prepare(
+        "insert into cache_entries (version_id, offset_bytes, size_bytes, object_key, checksum_algorithm, checksum, created_at, last_accessed_at) values (?, 0, 4, 'cachedblock', 'sha256', ?, 1, 1)",
+      )
+      .run(versionId, '0'.repeat(64));
+
+    await root.service.applyDelta(MEMBER_ID, {
+      spaceId: MEMBER_SPACE,
+      epoch,
+      cursor: 2,
+      full: true,
+      complete: true,
+      changes: [],
+    });
+
+    assert.notEqual(
+      root.sqlite.prepare('select invalidated_at from cache_entries').get()
+        .invalidated_at,
+      null,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.throws(() => readFileSync(join(cacheDir, 'cachedblock')));
+  } finally {
+    await root.stop();
+  }
+});

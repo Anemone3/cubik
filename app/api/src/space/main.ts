@@ -14,6 +14,7 @@ import { createAgentHandler } from './agent';
 import { scanSpace } from './index';
 import { IncomingFiles, PARTIAL_MAX_AGE_MS } from './incoming';
 import { becomeOwnerOf } from './owner';
+import { readSpaceRange } from './range';
 
 const MOUNT = '/space';
 const PORT = 7000;
@@ -116,6 +117,7 @@ async function main(): Promise<void> {
       incoming,
       readUsage,
       readIndex: () => scanSpace(MOUNT),
+      readRange: (input) => readSpaceRange(MOUNT, input),
     }),
   );
   const sweep = () =>

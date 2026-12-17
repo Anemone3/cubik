@@ -17,7 +17,8 @@ import FileSortControls from '../components/FileSortControls.vue'
 import FileTable from '../components/FileTable.vue'
 import FileToolbar from '../components/FileToolbar.vue'
 import StorageUsageBar from '../components/StorageUsageBar.vue'
-import { filterFiles, sortFiles, summarize, type FileSort } from '../files.models'
+import { fileContentUrl } from '../files.api'
+import { filterFiles, sortFiles, summarize, type FileEntry, type FileSort } from '../files.models'
 import { useFilesStore } from '../files.store'
 
 const store = useFilesStore()
@@ -38,6 +39,7 @@ const kind = ref<FileKind | null>(null)
 const query = ref('')
 const sort = ref<string>('modified')
 const selected = ref<string[]>([])
+const viewed = ref<FileEntry | null>(null)
 
 const storages = computed(() => store.library.data?.storages ?? [])
 const files = computed(() => store.library.data?.files ?? [])
@@ -170,6 +172,7 @@ const usedLabel = computed(() =>
               v-model:selected="selected"
               :files="visibleFiles"
               :storages="storages"
+              @view="viewed = $event"
             />
           </section>
 
@@ -181,5 +184,43 @@ const usedLabel = computed(() =>
         </div>
       </template>
     </AsyncSection>
+
+    <div
+      v-if="viewed"
+      class="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="`Vista de ${viewed.name}`"
+      @click.self="viewed = null"
+    >
+      <div
+        class="flex max-h-full w-full max-w-4xl flex-col gap-4 overflow-auto rounded-lg bg-panel p-4"
+      >
+        <div class="flex items-center justify-between gap-4">
+          <h2 class="truncate text-title-md text-fg">{{ viewed.name }}</h2>
+          <Button variant="text" @click="viewed = null">Cerrar</Button>
+        </div>
+        <img
+          v-if="viewed.kind === 'images'"
+          :src="fileContentUrl(viewed.id)"
+          :alt="viewed.name"
+          class="max-h-[75vh] w-full object-contain"
+        />
+        <video
+          v-else-if="viewed.kind === 'videos'"
+          :src="fileContentUrl(viewed.id)"
+          class="max-h-[75vh] w-full bg-black"
+          controls
+          autoplay
+        />
+        <audio
+          v-else-if="viewed.kind === 'audio'"
+          :src="fileContentUrl(viewed.id)"
+          class="w-full"
+          controls
+          autoplay
+        />
+      </div>
+    </div>
   </div>
 </template>

@@ -1,5 +1,6 @@
 import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
 
+import { request, type IncomingMessage } from 'node:http';
 import { z } from 'zod';
 
 import { IdentityService } from '../identity/identity.service';
@@ -219,6 +220,41 @@ export class JoinService {
     }
 
     return response;
+  }
+
+  async openRootContent(
+    path: string,
+    range?: string,
+  ): Promise<IncomingMessage> {
+    const link = this.rootLink.get();
+    if (!link) throw new JoinException('not_a_member');
+    const url = new URL(`${link.apiUrl}${path}`);
+    let tunnel;
+    try {
+      tunnel = await this.tailscaleService.openTunnel(url);
+    } catch {
+      throw new JoinException('root_unreachable');
+    }
+
+    return new Promise((resolve, reject) => {
+      const outgoing = request(
+        {
+          method: 'GET',
+          host: url.hostname,
+          path: `${url.pathname}${url.search}`,
+          headers: {
+            host: url.host,
+            ...(range ? { range } : {}),
+          },
+          createConnection: () => tunnel,
+        },
+        resolve,
+      );
+      outgoing.once('error', () =>
+        reject(new JoinException('root_unreachable')),
+      );
+      outgoing.end();
+    });
   }
 
   private async readTailnet(): Promise<Tailnet> {

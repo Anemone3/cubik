@@ -434,9 +434,12 @@ simbólicos y omite `.cubik-incoming`; ningún otro proceso monta esa carpeta.
 | `GET /files/revision` | Revisión barata del índice y de los estados; un miembro la compara para emitir `files.changed` sin descargar la lista |
 
 Cada archivo lleva `state`: `live` cuando su computadora tiene el canal de
-control conectado y el Space está listo; `cached`, `preview` o `unavailable`
-en los demás caminos. En esta fase todavía no hay caché ni vistas previas, así
-que solo aparecen `live` y `unavailable`.
+control conectado y el Space está listo; `cached` cuando la computadora está
+apagada y todos los bloques de la versión actual están en el Root;
+`unavailable` cuando falta al menos un bloque. Una caché parcial se muestra
+como `unavailable`: las partes que ya están en el Root todavía se sirven, pero
+una lectura que alcance una parte ausente responde `owner_offline` (503).
+`preview` queda reservado para la fase de vistas previas.
 
 En una computadora miembro, esos mismos endpoints se leen de su Root a través
 del vínculo guardado, igual que `GET /spaces/root`. Las rutas solo aceptan una
@@ -491,6 +494,69 @@ Límites de esta fase:
   reserva y el índice cuentan esos bytes dos veces durante ese breve intervalo.
   Es conservador: puede rechazar momentáneamente una subida, nunca admitirla
   por encima de la cuota.
+
+## Lectura de archivos y caché de bloques
+
+El contenido se lee siempre a través del Root. El dashboard de una computadora
+miembro reenvía su lectura al Root y solo acepta ese reenvío desde el propio
+equipo.
+
+| Endpoint | Responsabilidad |
+| --- | --- |
+| `GET /files/:id/content` | Devuelve el archivo completo (200) o un rango (206). Acepta `Range: bytes=<inicio>-<fin>`, `bytes=<inicio>-` y `bytes=-<cantidad>`; si llegan varios rangos atiende solo el primero. Incluye `Accept-Ranges`, `Content-Range`, tipo y disposición seguros. Un rango inválido recibe `range_invalid` (416) |
+| `PUT /files/pulls/:pullId` | Recibe del equipo dueño exactamente el bloque pedido. Solo ese equipo y ese `pullId` pueden contestar; exige `X-Cubik-Sha256`. No es una ruta de usuario |
+
+Los archivos se dividen en bloques fijos de 4 MiB. Un bloque verificado se
+guarda bajo `STORAGE_ROOT/cache` con una clave del Root, nunca con el nombre ni
+la ruta del archivo. Se escribe a un temporal con permisos `0600`, se fuerza al
+disco y se renombra. `cache_entries` conserva su rango, SHA-256, verificación y
+último acceso. Dos lectores del mismo bloque comparten una sola obtención.
+
+Si falta un bloque de un Space del Root, su agente lee solo ese rango. Rechaza
+enlaces simbólicos, rutas fuera del Space y un archivo cuyo tamaño o fecha de
+modificación ya no coincidan con el índice (`file_changed`). Si el Space es de
+otra computadora, el Root envía por `/control`:
+
+| Dirección | Tipo | Qué lleva |
+| --- | --- | --- |
+| Root → PC | `file.pull` | `pullId`, archivo, Space, ruta, rango, tamaño y fecha indexados |
+
+La computadora lee el rango por su agente y abre `PUT /files/pulls/:pullId`
+hacia el Root. Los bytes nunca pasan por WebSocket. El Root comprueba el hash y
+el tamaño antes de servir o conservar el bloque. Un envío cortado se intenta
+una vez más; después responde `pull_size_mismatch`. Un pull que no termina en 60
+s responde `pull_timeout` (503). Hay como máximo dos pulls en curso por
+computadora; los siguientes esperan un turno hasta ese mismo timeout.
+
+La caché usa el límite `settings.cache_limit_bytes`; mientras no se configure,
+el límite es 10 GiB. Expulsa primero el bloque menos usado y no quita uno que se
+está leyendo. Una versión nueva invalida y elimina los bloques de la anterior.
+Con el dueño apagado, los bloques presentes siguen disponibles y los ausentes
+responden `owner_offline` (503).
+
+El dashboard permite descargar y abre imágenes, audio y video con elementos
+nativos del navegador. Los formatos que el navegador no reproduzca no se
+transcodifican. Los archivos fijados no se implementan todavía: `pinned_files`
+exige un usuario autenticado y Cubik aún no tiene login; asociarlos al primer
+usuario fingiría una identidad que la aplicación no puede comprobar.
+
+Límites:
+
+- Se atiende un rango por petición. Si el navegador manda varios, se usa el
+  primero; no se compone una respuesta multipart.
+- No hay precarga deliberada. El stream puede pedir como máximo un bloque
+  siguiente por su búfer interno antes de observar que el lector cerró; después
+  del cierre no se inicia otro pull. Un pull ya iniciado termina y su bloque
+  queda en caché.
+- Una versión se reconoce por tamaño y fecha de modificación. Si otro programa
+  cambia los bytes conservando ambos valores durante una lectura, una respuesta
+  puede mezclar bloques anteriores y nuevos.
+- La caché puede superar su límite de forma transitoria si todos los candidatos
+  están siendo leídos; se vuelve a expulsar al terminar una lectura.
+- El estado `cached` exige el archivo completo. Una caché parcial aparece como
+  `unavailable`, aunque sus bloques presentes sí se puedan leer.
+- La lectura por Tailscale y el seek de video aún necesitan una prueba entre
+  dos computadoras reales y una comprobación en navegador.
 
 ## Respaldo en la nube
 

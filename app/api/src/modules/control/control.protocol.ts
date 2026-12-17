@@ -280,3 +280,19 @@ export type IndexDelta = z.infer<typeof indexDeltaSchema>;
 export const indexDeltaAckSchema = z.object({
   cursor: z.number().int().nonnegative(),
 });
+
+/** Root → PC: send one indexed block back to this Root over HTTP. */
+export const filePullSchema = z
+  .object({
+    pullId: z.uuid(),
+    fileId: z.string().min(1).max(4096),
+    spaceId: z.string().regex(/^[a-f0-9]{12}$/),
+    path: indexPathSchema,
+    start: z.number().int().nonnegative(),
+    end: z.number().int().positive(),
+    size: z.number().int().nonnegative(),
+    modifiedAt: z.number().int().nonnegative(),
+  })
+  .refine((value) => value.end > value.start && value.end <= value.size);
+
+export type FilePullMessage = z.infer<typeof filePullSchema>;
