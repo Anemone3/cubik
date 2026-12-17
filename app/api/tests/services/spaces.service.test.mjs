@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { after } from 'node:test';
 import { DockerError } from '../../dist/modules/spaces/docker/docker.service.js';
 
 const serviceModule =
@@ -58,17 +61,34 @@ function createFakeDocker() {
   return docker;
 }
 
-function createService(settings = SETTINGS) {
-  const docker = createFakeDocker();
+const dataDirs = [];
+
+after(() => {
+  for (const dir of dataDirs) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A Root with a data folder of its own, unless `settings` names one. */
+function createService(settings = SETTINGS, docker = createFakeDocker()) {
+  const all = { DATA_DIR: null, ...settings };
+
+  if (all.DATA_DIR === null) {
+    all.DATA_DIR = mkdtempSync(join(tmpdir(), 'cubik-spaces-'));
+    dataDirs.push(all.DATA_DIR);
+  }
+
   const config = {
     get(key) {
-      if (key in settings) return settings[key];
+      if (key in all) return all[key];
       throw new Error(`Unexpected configuration key: ${key}`);
     },
   };
   const setup = { getState: () => ({ configuration: 'ready' }) };
 
-  return { docker, spaces: new SpacesService(config, docker, setup) };
+  return {
+    docker,
+    dataDir: all.DATA_DIR,
+    spaces: new SpacesService(config, docker, setup),
+  };
 }
 
 const envOf = (container, key) =>
@@ -427,4 +447,134 @@ test('La huella del agente cambia con su código y solo con él', async () => {
 
   // The real agent, as this build ships it.
   assert.match(await readAgentBuild(), /^[a-f0-9]{64}$/);
+});
+
+const SPACE = {
+  name: 'Mis archivos',
+  path: '/home/ana/Cubik',
+  allowedKinds: [],
+  maxBytes: null,
+  maxFiles: null,
+  maxFileBytes: null,
+  createFolder: false,
+};
+
+/** Docker refuses every container from now on, until `restore` is called. */
+function breakCreate(docker) {
+  const create = docker.createContainer;
+
+  docker.createContainer = async () => {
+    throw new Error('Docker went away');
+  };
+
+  return () => {
+    docker.createContainer = create;
+  };
+}
+
+test('Un espacio que no se pudo rehacer ni devolver vuelve en el siguiente arranque', async () => {
+  const { docker, dataDir, spaces } = createService();
+  const note = join(dataDir, 'space-rebuilds.json');
+  const current = await readAgentBuild();
+  const created = await spaces.create(SPACE);
+  const old = addOldSpace(
+    docker,
+    docker.containers.get(`cubik-space-${created.id}`),
+    'aaaaaaaaaaaa',
+    { running: true },
+  );
+  const restore = breakCreate(docker);
+
+  // Neither the new container nor the old one can be made: the Space is
+  // without a container, and what it is exists only in the note.
+  await spaces.startSpaces();
+  assert.equal(docker.containers.has('cubik-space-aaaaaaaaaaaa'), false);
+  assert.equal(statSync(note).mode & 0o777, 0o600);
+
+  // Docker still down on another start: the note stays.
+  await createService({ ...SETTINGS, DATA_DIR: dataDir }, docker)
+    .spaces.startSpaces()
+    .catch(() => undefined);
+  assert.equal(docker.containers.has('cubik-space-aaaaaaaaaaaa'), false);
+  assert.equal(existsSync(note), true);
+
+  restore();
+
+  // A Root that starts later, with nothing in memory, makes it again.
+  await createService(
+    { ...SETTINGS, DATA_DIR: dataDir },
+    docker,
+  ).spaces.startSpaces();
+
+  const back = docker.containers.get('cubik-space-aaaaaaaaaaaa');
+
+  assert.equal(back.running, true);
+  assert.equal(back.spec.Labels[LABEL_AGENT], current);
+  assert.equal(
+    back.spec.Labels['dev.cubik.space.config'],
+    old.spec.Labels['dev.cubik.space.config'],
+  );
+  assert.deepEqual(back.spec.HostConfig.Mounts, old.spec.HostConfig.Mounts);
+  assert.equal(envOf(back, 'SPACE_TOKEN'), 'token-aaaaaaaaaaaa');
+  // Done with: the note goes, and the Space that was fine was never touched.
+  assert.equal(existsSync(note), false);
+  assert.equal(docker.containers.size, 2);
+});
+
+test('Un cambio que falla del todo deja el espacio anotado, y uno que se devuelve no', async () => {
+  const { docker, dataDir, spaces } = createService();
+  const note = join(dataDir, 'space-rebuilds.json');
+  const created = await spaces.create(SPACE);
+  const name = `cubik-space-${created.id}`;
+  const token = envOf(docker.containers.get(name), 'SPACE_TOKEN');
+
+  // The change fails and the Space is put back: nothing is left to finish.
+  docker.failNextCreate = true;
+  await assert.rejects(spaces.update(created.id, CHANGES));
+  assert.equal(docker.containers.get(name).running, true);
+  assert.equal(existsSync(note), false);
+
+  // The change fails and so does putting it back.
+  const restore = breakCreate(docker);
+
+  await assert.rejects(spaces.update(created.id, CHANGES));
+  assert.equal(docker.containers.has(name), false);
+  restore();
+
+  await createService(
+    { ...SETTINGS, DATA_DIR: dataDir },
+    docker,
+  ).spaces.startSpaces();
+
+  const [space] = await spaces.list();
+
+  // As it was before the change, not as the change wanted it.
+  assert.equal(space.id, created.id);
+  assert.equal(space.name, SPACE.name);
+  assert.equal(envOf(docker.containers.get(name), 'SPACE_TOKEN'), token);
+  assert.equal(existsSync(note), false);
+});
+
+test('Un espacio anotado no vuelve sobre una carpeta que ya tiene otro espacio', async () => {
+  const { docker, dataDir, spaces } = createService();
+  const note = join(dataDir, 'space-rebuilds.json');
+  const created = await spaces.create(SPACE);
+  const name = `cubik-space-${created.id}`;
+  const restore = breakCreate(docker);
+
+  await assert.rejects(spaces.update(created.id, CHANGES));
+  restore();
+  assert.equal(existsSync(note), true);
+
+  // The person made the Space again over the same folder meanwhile.
+  const again = await spaces.create(SPACE);
+
+  await createService(
+    { ...SETTINGS, DATA_DIR: dataDir },
+    docker,
+  ).spaces.startSpaces();
+
+  assert.equal(docker.containers.has(name), false);
+  assert.deepEqual([...docker.containers.keys()], [`cubik-space-${again.id}`]);
+  assert.equal(existsSync(note), false);
 });

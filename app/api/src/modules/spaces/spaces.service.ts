@@ -7,11 +7,12 @@ import {
 } from '@nestjs/common';
 
 import { randomBytes } from 'node:crypto';
-import { posix } from 'node:path';
+import { join, posix } from 'node:path';
 
 import { InitializerConfigService } from '../../config/initializer/initializer.config';
 import { SetupService } from '../setup/setup.service';
 import { AGENT_ENTRY, readAgentBuild } from './agent-build';
+import { SpaceRebuilds } from './space-rebuilds.store';
 import {
   DockerError,
   DockerService,
@@ -83,6 +84,7 @@ export class SpacesService implements OnApplicationBootstrap {
   private readonly strategy: SpaceLocationStrategy | null;
   private readonly image: string;
   private readonly network: string;
+  private readonly rebuilds: SpaceRebuilds;
   private agentBuild: Promise<string | null> | null = null;
 
   /** Where the agent's code is, to know which one this Cubik runs. For tests. */
@@ -95,6 +97,9 @@ export class SpacesService implements OnApplicationBootstrap {
   ) {
     this.image = config.get('SPACE_IMAGE', { infer: true });
     this.network = config.get('SPACE_NETWORK', { infer: true });
+    this.rebuilds = new SpaceRebuilds(
+      join(config.get('DATA_DIR', { infer: true }), 'space-rebuilds.json'),
+    );
     this.strategy = createSpaceLocationStrategy(
       config.get('CUBIK_HOST_OS', { infer: true }),
       config.get('SPACE_ALLOWED_ROOTS', { infer: true }).split(','),
@@ -307,6 +312,8 @@ export class SpacesService implements OnApplicationBootstrap {
   async startSpaces(): Promise<void> {
     const build = await this.getAgentBuild();
 
+    await this.restoreRebuilds(build);
+
     for (const name of await this.listContainerNames()) {
       const details = await this.docker.inspectContainer(name);
 
@@ -381,6 +388,10 @@ export class SpacesService implements OnApplicationBootstrap {
       await this.docker.startContainer(name);
     };
 
+    // From here until a container exists again, the container is not there
+    // to say what the Space is. What it takes to make it is written down
+    // first, so the next start can finish what fails here.
+    await this.rebuilds.set(name, { config: current, token, source });
     await this.docker.removeContainer(name);
 
     try {
@@ -389,13 +400,79 @@ export class SpacesService implements OnApplicationBootstrap {
       // The old container is gone. Put the Space back as it was rather than
       // lose it over a change that did not go through.
       await this.docker.removeContainer(name).catch(() => undefined);
-      await build(current).catch(() => undefined);
+
+      if (
+        await build(current).then(
+          () => true,
+          () => false,
+        )
+      ) {
+        await this.forgetRebuild(name);
+      }
+
       throw error;
     }
 
+    await this.forgetRebuild(name);
     this.logger.log(`Recreated Space ${name}`);
 
     return next;
+  }
+
+  /**
+   * Makes again the Spaces a rebuild left without a container, with the
+   * folder, settings and secret they had. One whose container exists needs
+   * nothing, and one whose folder another Space took since is let go.
+   */
+  private async restoreRebuilds(agentBuild: string | null): Promise<void> {
+    const pending = Object.entries(await this.rebuilds.read());
+
+    if (pending.length === 0) return;
+
+    const names = await this.listContainerNames();
+    const sources = new Set<string>();
+
+    for (const name of names) {
+      const details = await this.docker
+        .inspectContainer(name)
+        .catch(() => null);
+      const source = details?.HostConfig.Mounts?.[0]?.Source;
+
+      if (source) sources.add(source);
+    }
+
+    for (const [name, { config, token, source }] of pending) {
+      if (!names.includes(name) && !sources.has(source)) {
+        try {
+          await this.docker.createContainer(
+            name,
+            this.containerSpec(config, source, { token, agentBuild }),
+          );
+          await this.docker.startContainer(name);
+          sources.add(source);
+          this.logger.log(`Restored Space ${name}`);
+        } catch (error) {
+          // Still written down: the next start tries again.
+          this.logger.warn(
+            `Could not restore Space ${name}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          continue;
+        }
+      }
+
+      await this.forgetRebuild(name);
+    }
+  }
+
+  /** A note left behind is harmless: the next start finds the container. */
+  private async forgetRebuild(name: string): Promise<void> {
+    await this.rebuilds
+      .clear(name)
+      .catch((error: unknown) =>
+        this.logger.warn(
+          `Could not clear the rebuild note of ${name}: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      );
   }
 
   /**

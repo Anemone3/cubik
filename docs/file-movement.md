@@ -131,10 +131,18 @@ sale del buzón al entregarse. Límites que quedan:
 - El Root aún no lista los espacios de las otras PCs (fase 3).
 - El agente comprueba la ruta antes de escribir, pero sin abrir relativo a una
   carpeta ya abierta: un cambio de carpeta por enlace en ese instante no se ve.
+  El alcance es el contenedor del espacio, no el equipo: solo tiene montada
+  la carpeta del espacio y su sistema de archivos es de solo lectura, así que
+  un enlace hacia fuera no llega a otra carpeta del equipo.
 - `.cubik-incoming` queda visible en la carpeta del espacio.
 - Los espacios se rehacen al arrancar el Root cuando el código de su agente
-  cambió; si rehacer uno falla del todo, hay que crearlo de nuevo sobre la
-  misma carpeta.
+  cambió; si rehacer uno falla del todo, queda anotado en
+  `space-rebuilds.json` y el siguiente arranque lo vuelve a crear con la
+  misma carpeta, configuración y secreto.
+- El Root acepta `file.stored` de cualquier intento del equipo destino, no
+  solo del que está en curso: el archivo ya está guardado y verificado allá,
+  y rechazarlo lo dejaría en el buzón para siempre. Un `file.failed` sí debe
+  nombrar el intento en curso.
 - Probado con tests de servicio con dobles del túnel de Tailscale; falta
   probarlo entre dos equipos reales.
 

@@ -595,9 +595,13 @@ Cómo funciona:
   etiqueta también. Si el Root no puede leer el código de su agente, no rehace
   ninguno. Si rehacerlo falla (por ejemplo, su carpeta ya no existe), se
   intenta crearlo de nuevo como estaba y el aviso queda en el registro del
-  Root; si tampoco se puede, el espacio deja de aparecer y hay que crearlo
-  otra vez sobre la misma carpeta, cuyos archivos no se tocan. Es el mismo
-  riesgo que al editarlo.
+  Root. Si tampoco se puede, el espacio deja de aparecer pero no se pierde:
+  antes de quitar un contenedor, el Root anota en `space-rebuilds.json`
+  (`DATA_DIR`, permisos `0600`) su configuración, su carpeta y su secreto, y en
+  cada arranque vuelve a crear los espacios anotados que sigan sin contenedor.
+  La anotación se borra cuando el espacio vuelve, o si entretanto se creó otro
+  espacio sobre la misma carpeta. Lo mismo vale al editar un espacio. Los
+  archivos de la carpeta no se tocan en ningún caso.
 - **Estrategia por sistema operativo.** El contenedor siempre ve Linux, así que
   quien arranca Cubik indica el sistema real en `CUBIK_HOST_OS`. `make up` lo
   detecta; sin make, el Root reconoce Windows por la variable `OS` del equipo.
