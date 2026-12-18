@@ -157,7 +157,7 @@ async function createRoot() {
   });
 }
 
-async function createMember(root, { unreachable = false } = {}) {
+async function createMember(root, { unreachable = false, relayTimeouts } = {}) {
   root.run(
     "insert into network_settings (id, provider, scope, base_url) values (1, 'tailscale', 'test', 'https://root.test/')",
   );
@@ -182,12 +182,15 @@ async function createMember(root, { unreachable = false } = {}) {
         unreachable
           ? Promise.reject(new Error('Root is offline'))
           : new Promise((resolve, reject) => {
-              const socket = connect(Number(url.port), url.hostname, () => resolve(socket));
+              const socket = connect(Number(url.port), url.hostname, () =>
+                resolve(socket),
+              );
 
               socket.once('error', reject);
             }),
     },
     { get: () => ({ apiUrl: root.apiUrl }) },
+    relayTimeouts,
   );
   const controller = new UploadsController(
     { handle: () => assert.fail('a member must not receive uploads locally') },
@@ -201,7 +204,11 @@ async function createMember(root, { unreachable = false } = {}) {
     relay,
   );
   const server = createServer((request, response) => {
-    const wrapped = { raw: request, socket: request.socket, headers: request.headers };
+    const wrapped = {
+      raw: request,
+      socket: request.socket,
+      headers: request.headers,
+    };
     const reply = { raw: response, hijack: () => undefined };
     const method = request.url === '/uploads' ? 'create' : 'continue';
 
@@ -228,7 +235,13 @@ async function createMember(root, { unreachable = false } = {}) {
       return {
         response,
         status: response.status,
-        code: (await response.clone().json().catch(() => null))?.code ?? null,
+        code:
+          (
+            await response
+              .clone()
+              .json()
+              .catch(() => null)
+          )?.code ?? null,
         location,
         url: location ? new URL(location, `${base}/uploads`).href : null,
       };
@@ -277,6 +290,58 @@ function sendAndCut(root, url, offset, declared, sent) {
       }, 150);
     });
   });
+}
+
+async function createRelay(rootHandler, relayTimeouts = undefined) {
+  const rootServer = createServer(rootHandler);
+  await new Promise((resolve) => rootServer.listen(0, '127.0.0.1', resolve));
+  const rootUrl = `http://127.0.0.1:${rootServer.address().port}`;
+  const relay = new JoinService(
+    {},
+    {},
+    {
+      openTunnel: (url) =>
+        new Promise((resolve, reject) => {
+          const socket = connect(Number(url.port), url.hostname, () =>
+            resolve(socket),
+          );
+          socket.once('error', reject);
+        }),
+    },
+    { get: () => ({ apiUrl: rootUrl }) },
+    relayTimeouts,
+  );
+  let completed = 0;
+  const memberServer = createServer((incoming, outgoing) => {
+    void relay.relayUpload(incoming, outgoing).then(() => {
+      completed += 1;
+    });
+  });
+  await new Promise((resolve) => memberServer.listen(0, '127.0.0.1', resolve));
+
+  return {
+    url: `http://127.0.0.1:${memberServer.address().port}/uploads`,
+    completed: () => completed,
+    async stop() {
+      memberServer.closeAllConnections();
+      rootServer.closeAllConnections();
+      await Promise.all([
+        new Promise((resolve) => memberServer.close(resolve)),
+        new Promise((resolve) => rootServer.close(resolve)),
+      ]);
+    },
+  };
+}
+
+async function waitUntil(predicate, timeout = 1000) {
+  const deadline = Date.now() + timeout;
+
+  while (!predicate()) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  return true;
 }
 
 test('Una subida cortada se reanuda y llega al buzón con el mismo hash', async () => {
@@ -577,14 +642,15 @@ test('El nombre de un archivo es un nombre, y su tipo sale de su extensión', ()
   assert.equal(kindOfFile('.gitignore'), 'other');
 });
 
-
 test('Un miembro releva una subida completa y el Root recibe el mismo hash', async () => {
   const root = await createRoot();
   const member = await createMember(root);
   const file = randomBytes(240_000);
 
   try {
-    const created = await member.create(file.length, { filename: 'relevo.bin' });
+    const created = await member.create(file.length, {
+      filename: 'relevo.bin',
+    });
 
     assert.equal(created.status, 201);
     assert.match(created.location, /^uploads\/[a-f0-9]{32}$/);
@@ -595,7 +661,10 @@ test('Un miembro releva una subida completa y el Root recibe el mismo hash', asy
     assert.equal(completed.status, 204);
     assert.equal(completed.headers.get('x-cubik-sha256'), sha256(file));
     const [key] = root.files('mailbox');
-    assert.equal(sha256(readFileSync(join(root.storageRoot, 'mailbox', key))), sha256(file));
+    assert.equal(
+      sha256(readFileSync(join(root.storageRoot, 'mailbox', key))),
+      sha256(file),
+    );
   } finally {
     await member.stop();
     await root.stop();
@@ -608,10 +677,21 @@ test('Una subida cortada a través del miembro reanuda desde el offset del Root'
   const file = randomBytes(300_000);
 
   try {
-    const { url } = await member.create(file.length, { filename: 'reanuda.bin' });
+    const { url } = await member.create(file.length, {
+      filename: 'reanuda.bin',
+    });
 
-    assert.equal((await member.patch(url, 0, file.subarray(0, 80_000))).status, 204);
-    await sendAndCut(member, url, 80_000, 220_000, file.subarray(80_000, 150_000));
+    assert.equal(
+      (await member.patch(url, 0, file.subarray(0, 80_000))).status,
+      204,
+    );
+    await sendAndCut(
+      member,
+      url,
+      80_000,
+      220_000,
+      file.subarray(80_000, 150_000),
+    );
 
     const offset = await member.offsetOf(url);
     assert.ok(offset >= 80_000 && offset <= 150_000, `offset ${offset}`);
@@ -620,7 +700,10 @@ test('Una subida cortada a través del miembro reanuda desde el offset del Root'
     assert.equal(completed.status, 204);
     assert.equal(completed.headers.get('x-cubik-sha256'), sha256(file));
     const [key] = root.files('mailbox');
-    assert.equal(sha256(readFileSync(join(root.storageRoot, 'mailbox', key))), sha256(file));
+    assert.equal(
+      sha256(readFileSync(join(root.storageRoot, 'mailbox', key))),
+      sha256(file),
+    );
   } finally {
     await member.stop();
     await root.stop();
@@ -660,10 +743,177 @@ test('Un miembro rechaza una subida no local antes de llamar al Root', async () 
 
     assert.equal(refused.status, 403);
     assert.equal(refused.code, 'local_only');
+
     assert.deepEqual(root.files('uploads'), []);
   } finally {
     await member.stop();
     await root.stop();
+  }
+});
+
+test('Un HEAD recupera una subida completada sin duplicar su transferencia', async () => {
+  const root = await createRoot();
+  const file = randomBytes(120_000);
+
+  try {
+    const first = await root.create(file.length, {
+      filename: 'respuesta-perdida.bin',
+    });
+    await root.patch(first.url, 0, file); // Its answer is deliberately ignored.
+
+    const recovered = await fetch(first.url, { method: 'HEAD', headers: TUS });
+    if (recovered.status === 404) {
+      const duplicate = await root.create(file.length, {
+        filename: 'respuesta-perdida.bin',
+      });
+      await root.patch(duplicate.url, 0, file);
+    }
+
+    assert.equal(recovered.status, 200);
+    assert.equal(recovered.headers.get('upload-offset'), String(file.length));
+    assert.equal(recovered.headers.get('upload-length'), String(file.length));
+    assert.equal(recovered.headers.get('tus-resumable'), '1.0.0');
+    assert.equal(recovered.headers.get('cache-control'), 'no-store');
+    assert.match(recovered.headers.get('x-cubik-transfer'), /^[0-9a-f-]{36}$/);
+    assert.equal(recovered.headers.get('x-cubik-sha256'), sha256(file));
+
+    const repeated = await root.patch(first.url, file.length, Buffer.alloc(0));
+    assert.equal(repeated.status, 409);
+    assert.equal((await repeated.json()).code, 'upload_completed');
+    assert.equal(root.one('select count(*) as total from transfers').total, 1);
+    assert.equal(root.one('select count(*) as total from jobs').total, 1);
+    assert.equal(root.files('mailbox').length, 1);
+
+    root.caller = { via: 'tailnet', address: '100.64.0.9', login: null };
+    assert.equal(
+      (await fetch(first.url, { method: 'HEAD', headers: TUS })).status,
+      403,
+    );
+  } finally {
+    await root.stop();
+  }
+});
+
+test('El relevo espera la respuesta del Root después de enviar el cuerpo', async () => {
+  const relay = await createRelay(
+    (incoming, outgoing) => {
+      incoming.resume();
+      incoming.once('end', () => {
+        setTimeout(() => {
+          outgoing.writeHead(204);
+          outgoing.end();
+        }, 80);
+      });
+    },
+    { bodyIdleMs: 20, answerMs: 200 },
+  );
+
+  try {
+    const response = await fetch(relay.url, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/offset+octet-stream' },
+      body: randomBytes(20_000),
+    });
+
+    assert.equal(response.status, 204);
+  } finally {
+    await relay.stop();
+  }
+});
+
+test('Cerrar la salida del navegador cierra el relevo completo y resuelve', async () => {
+  let rootClosed = false;
+  const relay = await createRelay((incoming, outgoing) => {
+    incoming.resume();
+    incoming.once('end', () => {
+      outgoing.writeHead(200, { 'content-type': 'application/octet-stream' });
+      outgoing.write('parte');
+    });
+    outgoing.once('close', () => {
+      rootClosed = true;
+    });
+  });
+
+  try {
+    await new Promise((resolve) => {
+      const browser = httpRequest(relay.url, { method: 'GET' });
+      browser.on('response', (response) => {
+        response.once('data', () => {
+          response.destroy();
+          browser.destroy();
+          resolve();
+        });
+      });
+      browser.end();
+    });
+
+    assert.equal(await waitUntil(() => rootClosed), true);
+    assert.equal(await waitUntil(() => relay.completed() === 1), true);
+  } finally {
+    await relay.stop();
+  }
+});
+
+test('El relevo no entrega al Root cabeceras de entrada, proxy ni Tailscale', async () => {
+  let received;
+  const relay = await createRelay((incoming, outgoing) => {
+    received = incoming.headers;
+    incoming.resume();
+    incoming.once('end', () => {
+      outgoing.writeHead(204);
+      outgoing.end();
+    });
+  });
+
+  try {
+    const response = await fetch(relay.url, {
+      method: 'POST',
+      headers: {
+        'x-cubik-entry': 'tailnet',
+        'x-forwarded-for': '203.0.113.1',
+        'x-forwarded-host': 'attacker.invalid',
+        forwarded: 'for=203.0.113.1',
+        'x-real-ip': '203.0.113.1',
+        'tailscale-user-login': 'attacker@example.com',
+        'x-safe': 'kept',
+      },
+      body: 'body',
+    });
+
+    assert.equal(response.status, 204);
+    assert.equal(received['x-safe'], 'kept');
+    for (const name of [
+      'x-cubik-entry',
+      'x-forwarded-for',
+      'x-forwarded-host',
+      'forwarded',
+      'x-real-ip',
+      'tailscale-user-login',
+    ]) {
+      assert.equal(received[name], undefined, name);
+    }
+  } finally {
+    await relay.stop();
+  }
+});
+
+test('El relevo convierte un Location inválido del Root en 502', async () => {
+  const relay = await createRelay((incoming, outgoing) => {
+    incoming.resume();
+    incoming.once('end', () => {
+      outgoing.writeHead(201, { location: 'uploads/not-an-upload-id' });
+      outgoing.end();
+    });
+  });
+
+  try {
+    const response = await fetch(relay.url, { method: 'POST' });
+
+    assert.equal(response.status, 502);
+    assert.equal(response.headers.get('location'), null);
+    assert.equal((await response.json()).code, 'root_answer_invalid');
+  } finally {
+    await relay.stop();
   }
 });
 
@@ -678,6 +928,57 @@ test('Un miembro responde 503 cuando su Root no es alcanzable', async () => {
     assert.equal(unavailable.code, 'root_unreachable');
   } finally {
     await member.stop();
+    await root.stop();
+  }
+});
+
+test('Un HEAD que llega mientras el archivo pasa al buzón espera a que termine', async () => {
+  const root = await createRoot();
+  const file = randomBytes(90_000);
+  const staging = Promise.withResolvers();
+  const asked = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const stage = root.uploads.stage.bind(root.uploads);
+  const handle = root.uploads.handle.bind(root.uploads);
+
+  // The last piece is in and the file has not reached the mailbox yet.
+  root.uploads.stage = async (upload) => {
+    staging.resolve();
+    await release.promise;
+
+    return stage(upload);
+  };
+  root.uploads.handle = (request, response, caller) => {
+    const handled = handle(request, response, caller);
+
+    if (request.method === 'HEAD') asked.resolve();
+
+    return handled;
+  };
+
+  try {
+    const { url } = await root.create(file.length, {
+      filename: 'en-camino.bin',
+    });
+    const last = root.patch(url, 0, file);
+
+    await staging.promise;
+
+    const head = fetch(url, { method: 'HEAD', headers: TUS });
+
+    await asked.promise;
+    release.resolve();
+
+    const answer = await head;
+
+    assert.equal(answer.status, 200);
+    assert.equal(answer.headers.get('upload-offset'), String(file.length));
+    assert.equal(answer.headers.get('x-cubik-sha256'), sha256(file));
+    assert.equal((await last).status, 204);
+    assert.equal(root.one('select count(*) as total from transfers').total, 1);
+    assert.equal(root.files('mailbox').length, 1);
+  } finally {
+    release.resolve();
     await root.stop();
   }
 });

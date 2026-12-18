@@ -1,5 +1,5 @@
 import { Upload } from 'tus-js-client'
-import { reactive } from 'vue'
+import { reactive, markRaw } from 'vue'
 
 import { apiUrl } from '@/shared/lib/http'
 
@@ -14,6 +14,7 @@ export interface UploadTask {
   state: UploadState
   error: string | null
   upload?: Upload
+  attempt: number
 }
 
 const PROBLEMS: Record<string, string> = {
@@ -55,56 +56,74 @@ export function createUploadTask(file: File): UploadTask {
     progress: 0,
     state: 'pending',
     error: null,
+    attempt: 0,
   })
 }
 
 export async function startUpload(task: UploadTask, storage: Storage): Promise<void> {
+  const attempt = ++task.attempt
   task.state = 'uploading'
   task.error = null
 
-  const upload = new Upload(task.file, {
-    endpoint: apiUrl('/uploads'),
-    chunkSize: 8 * 1024 * 1024,
-    retryDelays: [0, 1_000, 3_000, 5_000],
-    removeFingerprintOnSuccess: true,
-    // What is remembered is one file on its way to one Space. Without the
-    // Space in it, an upload that failed and is tried again towards another
-    // Space would go on into the first one.
-    fingerprint: async () =>
-      [
-        'cubik',
-        storage.spaceId,
-        task.file.name,
-        task.file.type,
-        task.file.size,
-        task.file.lastModified,
-      ].join('-'),
-    metadata: {
-      filename: task.file.name,
-      spaceId: storage.spaceId,
-    },
-    onProgress(bytesUploaded, bytesTotal) {
-      task.progress = bytesTotal === 0 ? 100 : Math.round((bytesUploaded / bytesTotal) * 100)
-    },
-    onSuccess() {
-      task.progress = 100
-      task.state = 'completed'
-      task.upload = undefined
-    },
-    onError(error) {
-      task.state = 'failed'
-      task.error = uploadProblem(error)
-      task.upload = undefined
-    },
-  })
+  const current = () => task.attempt === attempt
+  const upload = markRaw(
+    new Upload(task.file, {
+      endpoint: apiUrl('/uploads'),
+      chunkSize: 8 * 1024 * 1024,
+      retryDelays: [0, 1_000, 3_000, 5_000],
+      removeFingerprintOnSuccess: true,
+      // What is remembered is one file on its way to one Space. Without the
+      // Space in it, an upload that failed and is tried again towards another
+      // Space would go on into the first one.
+      fingerprint: async () =>
+        [
+          'cubik',
+          storage.spaceId,
+          task.file.name,
+          task.file.type,
+          task.file.size,
+          task.file.lastModified,
+        ].join('-'),
+      metadata: {
+        filename: task.file.name,
+        spaceId: storage.spaceId,
+      },
+      onProgress(bytesUploaded, bytesTotal) {
+        if (!current()) return
+        task.progress = bytesTotal === 0 ? 100 : Math.round((bytesUploaded / bytesTotal) * 100)
+      },
+      onSuccess() {
+        if (!current()) return
+        task.progress = 100
+        task.state = 'completed'
+        task.upload = undefined
+      },
+      onError(error) {
+        if (!current()) return
+        task.state = 'failed'
+        task.error = uploadProblem(error)
+        task.upload = undefined
+      },
+    }),
+  )
 
   task.upload = upload
-  const previous = await upload.findPreviousUploads()
-  if (previous[0]) upload.resumeFromPreviousUpload(previous[0])
-  upload.start()
+  try {
+    const previous = await upload.findPreviousUploads()
+
+    if (!current()) return
+    if (previous[0]) upload.resumeFromPreviousUpload(previous[0])
+    upload.start()
+  } catch (error) {
+    if (!current()) return
+    task.state = 'failed'
+    task.error = uploadProblem(error)
+    task.upload = undefined
+  }
 }
 
 export async function cancelUpload(task: UploadTask): Promise<void> {
+  task.attempt += 1
   task.state = 'canceled'
   task.error = null
   await task.upload?.abort(true).catch(() => undefined)

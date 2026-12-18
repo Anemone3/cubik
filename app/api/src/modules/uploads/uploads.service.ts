@@ -97,6 +97,22 @@ function refuse(
   return { status_code: status, body: JSON.stringify({ code, message }) };
 }
 
+/** The upload a request is about. Ids are made here: 16 bytes in hex. */
+function uploadIdOf(url: string | undefined): string | undefined {
+  return /^\/uploads\/([a-f0-9]{32})(?:\?.*)?$/.exec(url ?? '')?.[1];
+}
+
+function isRefusal(problem: unknown): problem is Refusal {
+  return (
+    typeof problem === 'object' &&
+    problem !== null &&
+    'status_code' in problem &&
+    typeof problem.status_code === 'number' &&
+    'body' in problem &&
+    typeof problem.body === 'string'
+  );
+}
+
 /**
  * Receives files in pieces and leaves them whole in the Root's mailbox, from
  * where they are delivered to their Space.
@@ -117,6 +133,8 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
   private readonly tus: Server;
   /** Who is calling, for the hooks: tus hands them the request, not the socket. */
   private readonly calls = new AsyncLocalStorage<{ caller: Caller }>();
+  /** Uploads whose last piece arrived and are on their way to the mailbox. */
+  private readonly staging = new Map<string, Promise<unknown>>();
   private timer: NodeJS.Timeout | undefined;
 
   constructor(
@@ -146,7 +164,19 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
         await this.admit(upload);
         return {};
       },
-      onUploadFinish: (_request, upload) => this.stage(upload),
+      onUploadFinish: (_request, upload) => {
+        const staged = this.stage(upload);
+        const forget = () => {
+          if (this.staging.get(upload.id) === staged) {
+            this.staging.delete(upload.id);
+          }
+        };
+
+        this.staging.set(upload.id, staged);
+        staged.then(forget, forget);
+
+        return staged;
+      },
     });
     // The sender gave up on it: its room in the Space is free again.
     this.tus.on(EVENTS.POST_TERMINATE, (_request, _response, id) => {
@@ -186,7 +216,63 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    await this.calls.run({ caller }, () => this.tus.handle(request, response));
+    await this.calls.run({ caller }, async () => {
+      const id = uploadIdOf(request.url);
+
+      // The last piece is in and the file is on its way to the mailbox. What
+      // a HEAD asks is only known when that ends, so it waits for it: asked in
+      // between, tus no longer finds the file and the sender would start the
+      // upload again.
+      if (id && request.method === 'HEAD') {
+        await this.staging.get(id)?.catch(() => undefined);
+      }
+
+      const completed = id ? this.completedSession(id) : undefined;
+
+      if (completed) {
+        try {
+          this.checkOwner(completed.id);
+        } catch (problem) {
+          if (!isRefusal(problem)) throw problem;
+          response.writeHead(problem.status_code, {
+            'content-type': 'application/json',
+          });
+          response.end(problem.body);
+          return;
+        }
+
+        if (request.method === 'HEAD') {
+          const size = String(completed.expectedSizeBytes);
+
+          response.writeHead(200, {
+            'upload-offset': size,
+            'upload-length': size,
+            'tus-resumable': '1.0.0',
+            'cache-control': 'no-store',
+            'x-cubik-transfer': completed.transferId,
+            'x-cubik-sha256': completed.checksum!,
+          });
+          response.end();
+          return;
+        }
+
+        if (request.method === 'PATCH') {
+          response.writeHead(409, {
+            'content-type': 'application/json',
+            'tus-resumable': '1.0.0',
+          });
+          response.end(
+            JSON.stringify({
+              code: 'upload_completed',
+              message: 'upload_completed',
+            }),
+          );
+          return;
+        }
+      }
+
+      await this.tus.handle(request, response);
+    });
   }
 
   /**
@@ -379,8 +465,6 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
     }
 
     await moveDurably(piece, join(this.mailboxDir, upload.id));
-    // What tus kept about the upload. The file itself is in the mailbox now.
-    await rm(`${piece}.json`, { force: true });
 
     this.database.transaction((transaction) => {
       transaction
@@ -411,6 +495,9 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
       // deliver it.
       enqueueDelivery(transaction, session.transferId, now);
     });
+    // What tus kept about the upload. A concurrent HEAD can use it until the
+    // completed session above becomes visible.
+    await rm(`${piece}.json`, { force: true });
     this.logger.log(`Upload ${upload.id} is in the mailbox`);
 
     // So the sender can check that what arrived is what it sent.
@@ -510,6 +597,17 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
         )
         .run();
     });
+  }
+
+  /** An upload that is whole and in the mailbox, as its sender may ask again. */
+  private completedSession(id: string) {
+    const session = this.findSession(id);
+
+    if (!session || session.completedAt === null || session.checksum === null) {
+      return undefined;
+    }
+
+    return { id, ...session };
   }
 
   private findSession(id: string) {

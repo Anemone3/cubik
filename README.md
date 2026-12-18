@@ -277,7 +277,7 @@ Solo un Root recibe archivos.
 | Endpoint | Responsabilidad |
 | --- | --- |
 | `POST /uploads` | Crea la subida. Exige `Upload-Length` y, en `Upload-Metadata`, `spaceId` y `filename`; `sha256` es opcional. `spaceId` es un espacio del Root o de otra computadora del cubículo. Responde `Location: uploads/<id>`, relativa a esta ruta |
-| `HEAD /uploads/:id` | Hasta qué byte llegó (`Upload-Offset`) |
+| `HEAD /uploads/:id` | Hasta qué byte llegó (`Upload-Offset`). Después de completarse sigue respondiendo el tamaño en `Upload-Offset` y `Upload-Length`, además de `X-Cubik-Sha256` y `X-Cubik-Transfer`, para confirmar un último `PATCH` cuya respuesta se perdió. Si llega mientras el archivo todavía pasa al buzón, espera a que termine |
 | `PATCH /uploads/:id` | Envía una parte desde `Upload-Offset`, con `Content-Type: application/offset+octet-stream`. Al llegar el último byte responde `X-Cubik-Sha256` y `X-Cubik-Transfer` |
 | `DELETE /uploads/:id` | Abandona la subida y libera el espacio que tenía reservado |
 
@@ -352,10 +352,11 @@ Límites del panel:
   hay que volver a elegir el archivo; hacia el mismo espacio sigue desde donde
   quedó.
 - **Archivos muy grandes a través de un miembro.** Al llegar el último byte el
-  Root calcula el SHA-256 del archivo entero antes de responder. El relevo
-  corta una petición que pasa 30 segundos sin tráfico y nginx a los 60, así
-  que el cierre de un archivo de muchos gigabytes puede darse por fallido
-  aunque el Root lo haya recibido. No está medido en un equipo real.
+  Root todavía calcula el SHA-256 del archivo entero antes de responder. El
+  relevo y nginx esperan hasta 10 minutos después de enviar el cuerpo; si la
+  respuesta aun así se pierde, `HEAD` confirma la sesión ya completa y evita
+  subir o entregar el archivo dos veces. Falta medir en un equipo real cuánto
+  tarda el hash en los discos y tamaños que se usarán.
 
 ## Entrega de archivos
 

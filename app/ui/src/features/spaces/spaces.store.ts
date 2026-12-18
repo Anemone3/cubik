@@ -57,6 +57,7 @@ export const useSpacesStore = defineStore('spaces', () => {
 
   /** A Root keeps the last remote list visible if one refresh fails. */
   async function loadOther(): Promise<void> {
+    otherSpaces.value = Resource.loading(otherSpaces.value.data)
     try {
       const storages = await listCubicleStorages()
       otherSpaces.value = Resource.success(storages.filter((storage) => !storage.local))

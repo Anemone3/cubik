@@ -1,4 +1,11 @@
-import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
+import {
+  HttpException,
+  HttpStatus,
+  Inject,
+  Injectable,
+  Logger,
+  Optional,
+} from '@nestjs/common';
 
 import {
   request,
@@ -30,6 +37,16 @@ import { SetupService } from './setup.service';
 // forwards /api to the Root, and the Root's API itself.
 const DASHBOARD_PORT = 8080;
 const API_PORT = 3000;
+
+export const JOIN_RELAY_TIMEOUTS = Symbol('JOIN_RELAY_TIMEOUTS');
+export interface JoinRelayTimeouts {
+  bodyIdleMs: number;
+  answerMs: number;
+}
+const DEFAULT_RELAY_TIMEOUTS: JoinRelayTimeouts = {
+  bodyIdleMs: 30_000,
+  answerMs: 600_000,
+};
 
 const GATEWAY_ERRORS: ReadonlySet<number> = new Set([
   HttpStatus.BAD_GATEWAY,
@@ -86,6 +103,9 @@ export class JoinService {
     private readonly identityService: IdentityService,
     private readonly tailscaleService: TailscaleService,
     private readonly rootLink: RootLinkStore,
+    @Optional()
+    @Inject(JOIN_RELAY_TIMEOUTS)
+    private readonly relayTimeouts: JoinRelayTimeouts = DEFAULT_RELAY_TIMEOUTS,
   ) {}
 
   async join(input: JoinRoot): Promise<SetupState> {
@@ -289,17 +309,44 @@ export class JoinService {
     }
 
     await new Promise<void>((resolve) => {
-      let answered = false;
-      const finishUnavailable = () => {
+      let settled = false;
+      let answer: IncomingMessage | undefined;
+      let requestToRoot: ReturnType<typeof request>;
+
+      const close = (problem?: {
+        status: HttpStatus;
+        code: 'root_unreachable' | 'root_answer_invalid';
+      }) => {
+        if (settled) return;
+        settled = true;
+        requestToRoot.destroy();
+        answer?.destroy();
         tunnel.destroy();
-        if (!answered && !outgoing.headersSent) {
-          this.writeRelayProblem(outgoing, 'root_unreachable');
-        } else if (!outgoing.writableEnded) {
+
+        if (
+          problem &&
+          !outgoing.destroyed &&
+          !outgoing.headersSent &&
+          !outgoing.writableEnded
+        ) {
+          outgoing.writeHead(problem.status, {
+            'content-type': 'application/json',
+          });
+          outgoing.end(
+            JSON.stringify({ code: problem.code, message: problem.code }),
+          );
+        } else if (problem && !outgoing.destroyed && !outgoing.writableEnded) {
           outgoing.destroy();
         }
         resolve();
       };
-      const requestToRoot = request(
+      const unavailable = () =>
+        close({
+          status: HttpStatus.SERVICE_UNAVAILABLE,
+          code: 'root_unreachable',
+        });
+
+      requestToRoot = request(
         {
           method: incoming.method,
           host: url.hostname,
@@ -307,26 +354,49 @@ export class JoinService {
           headers: relayRequestHeaders(incoming.headers, url.host),
           createConnection: () => tunnel,
         },
-        (answer) => {
-          answered = true;
-          const headers = relayResponseHeaders(answer.headers);
-          const location = firstHeader(answer.headers.location);
-          if (location) headers.location = localUploadLocation(location);
+        (rootAnswer) => {
+          answer = rootAnswer;
+          const headers = relayResponseHeaders(rootAnswer.headers);
+          const location = firstHeader(rootAnswer.headers.location);
+
+          if (location !== undefined) {
+            const local = localUploadLocation(location);
+
+            if (local === null) {
+              close({
+                status: HttpStatus.BAD_GATEWAY,
+                code: 'root_answer_invalid',
+              });
+              return;
+            }
+            headers.location = local;
+          }
+
+          if (outgoing.destroyed || outgoing.writableEnded) {
+            close();
+            return;
+          }
           outgoing.writeHead(
-            answer.statusCode ?? HttpStatus.BAD_GATEWAY,
+            rootAnswer.statusCode ?? HttpStatus.BAD_GATEWAY,
             headers,
           );
-          answer.once('error', finishUnavailable);
-          answer.once('end', resolve);
-          answer.pipe(outgoing);
+          rootAnswer.once('aborted', unavailable);
+          rootAnswer.once('error', unavailable);
+          rootAnswer.pipe(outgoing);
         },
       );
 
-      // An idle Root must not leave the browser waiting forever. Activity on a
-      // large PATCH resets this timer, so it does not cap the file size.
-      requestToRoot.setTimeout(30_000, () => requestToRoot.destroy());
-      requestToRoot.once('error', finishUnavailable);
-      incoming.once('aborted', () => requestToRoot.destroy());
+      requestToRoot.setTimeout(this.relayTimeouts.bodyIdleMs, unavailable);
+      requestToRoot.once('error', unavailable);
+      incoming.once('aborted', unavailable);
+      incoming.once('error', unavailable);
+      incoming.once('end', () => {
+        requestToRoot.setTimeout(this.relayTimeouts.answerMs, unavailable);
+      });
+      // The browser is gone or was answered: there is nobody to tell.
+      outgoing.once('error', () => close());
+      outgoing.once('close', () => close());
+      outgoing.once('finish', () => close());
       incoming.pipe(requestToRoot);
     });
   }
@@ -495,11 +565,29 @@ function relayRequestHeaders(
   headers: IncomingHttpHeaders,
   host: string,
 ): IncomingHttpHeaders {
+  const connectionHeaders = new Set(
+    firstHeader(headers.connection)
+      ?.split(',')
+      .map((name) => name.trim().toLowerCase())
+      .filter(Boolean) ?? [],
+  );
+
   return {
     ...Object.fromEntries(
-      Object.entries(headers).filter(
-        ([name, value]) => value !== undefined && !HOP_BY_HOP.has(name),
-      ),
+      Object.entries(headers).filter(([name, value]) => {
+        const lower = name.toLowerCase();
+
+        return (
+          value !== undefined &&
+          !HOP_BY_HOP.has(lower) &&
+          !connectionHeaders.has(lower) &&
+          lower !== 'x-cubik-entry' &&
+          lower !== 'forwarded' &&
+          lower !== 'x-real-ip' &&
+          !lower.startsWith('x-forwarded-') &&
+          !lower.startsWith('tailscale-')
+        );
+      }),
     ),
     host,
   };
@@ -520,15 +608,13 @@ function firstHeader(value: string | string[] | undefined): string | undefined {
 }
 
 /** A relative Location resolves under `/api/uploads` in the local dashboard. */
-function localUploadLocation(location: string): string {
+function localUploadLocation(location: string): string | null {
   try {
     const path = new URL(location, 'http://root.invalid/uploads').pathname;
-    const match = /\/uploads\/([^/]+)$/.exec(path);
+    const match = /^\/uploads\/([a-f0-9]{32})$/.exec(path);
 
-    return match
-      ? `uploads/${encodeURIComponent(decodeURIComponent(match[1]))}`
-      : location;
+    return match ? `uploads/${match[1]}` : null;
   } catch {
-    return location;
+    return null;
   }
 }

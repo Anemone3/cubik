@@ -7,17 +7,6 @@ referencias «§N» son secciones del documento de diseño. Actualizado el
 
 ## 0. Cerrar lo que está abierto
 
-- [ ] **Revisión independiente de la subida desde el dashboard** (`bf5f9c1`).
-      Pasa build, lint, formato y los 171 tests del API, pero nadie más que
-      quien la escribió ha leído el relevo del miembro al Root.
-- [ ] **Cierre de una subida grande.** El Root calcula el SHA-256 del archivo
-      entero antes de responder al último trozo. El relevo del miembro corta
-      a los 30 s sin tráfico y nginx a los 60 s. Si la respuesta se pierde,
-      el navegador pregunta por la subida, el Root ya no la conoce (404) y el
-      navegador la crea de nuevo: el archivo se sube y se entrega dos veces.
-      Falta medirlo en un equipo real y decidir el arreglo: que el Root
-      responda a un `HEAD` de una subida ya completa, y calcular el hash
-      mientras llegan los trozos o subir esos tiempos de espera.
 - [ ] **Comprobar `sharp` dentro del contenedor del espacio.** Las miniaturas
       se generan ahí. Nadie ha arrancado un contenedor real para confirmar que
       el binario nativo está en la imagen; si falta, ninguna miniatura
@@ -39,7 +28,9 @@ equipo. Falta:
 - [ ] **Rehacer espacios al arrancar** contra Docker real. Solo se probó con un
       Docker simulado, y le pasará a los espacios existentes en el próximo
       `make up`.
-- [ ] Una subida completa a través del dashboard (nginx) en un Root real.
+- [ ] Una subida completa a través del dashboard (nginx) en un Root real,
+      incluida una grande a través de un miembro para medir el tiempo de hash
+      y confirmar el cierre dentro de los 10 minutos.
 - [ ] Respaldo con rclone contra **Google Drive real** (permiso `drive.file`
       en el flujo de código para dispositivos) y un respaldo completo por el
       stack en marcha.
