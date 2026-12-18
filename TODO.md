@@ -7,9 +7,17 @@ referencias «§N» son secciones del documento de diseño. Actualizado el
 
 ## 0. Cerrar lo que está abierto
 
-- [ ] **Espacios de otras computadoras en el Root.** La pantalla Espacios de
-      un Root solo lista los suyos. Los de un miembro llegan al Root y cuentan
-      en Archivos, pero no se ven como espacios en ninguna pantalla.
+- [ ] **Revisión independiente de la subida desde el dashboard** (`bf5f9c1`).
+      Pasa build, lint, formato y los 171 tests del API, pero nadie más que
+      quien la escribió ha leído el relevo del miembro al Root.
+- [ ] **Cierre de una subida grande.** El Root calcula el SHA-256 del archivo
+      entero antes de responder al último trozo. El relevo del miembro corta
+      a los 30 s sin tráfico y nginx a los 60 s. Si la respuesta se pierde,
+      el navegador pregunta por la subida, el Root ya no la conoce (404) y el
+      navegador la crea de nuevo: el archivo se sube y se entrega dos veces.
+      Falta medirlo en un equipo real y decidir el arreglo: que el Root
+      responda a un `HEAD` de una subida ya completa, y calcular el hash
+      mientras llegan los trozos o subir esos tiempos de espera.
 - [ ] **Comprobar `sharp` dentro del contenedor del espacio.** Las miniaturas
       se generan ahí. Nadie ha arrancado un contenedor real para confirmar que
       el binario nativo está en la imagen; si falta, ninguna miniatura
@@ -42,11 +50,10 @@ equipo. Falta:
 
 ### En el dashboard
 
-- [ ] **Subir archivos.** No hay cliente tus en la UI; el botón está
-      deshabilitado. Es lo que más falta: hoy solo se sube por la API.
-- [ ] Elegir el destino al subir: un espacio concreto o el que tenga más
-      espacio libre (§4).
-- [ ] Progreso, pausa y reanudación de una subida.
+- [ ] Al subir, elegir solo el espacio con más sitio libre (§4). Hoy se elige
+      un espacio concreto.
+- [ ] Pausar una subida, y seguirla tras cerrar la pestaña sin volver a
+      elegir el archivo.
 - [ ] **Pantalla de entregas**: qué espera en el buzón, qué falló y por qué
       (`GET /deliveries` ya existe).
 - [ ] Descargar, compartir y enviar a la papelera lo seleccionado. Los tres
@@ -201,8 +208,9 @@ varias cosas de arriba.
 
 ## Orden sugerido
 
-1. Cerrar la Fase 5 y probar entre dos equipos reales (secciones 0 y 1).
-2. Subida desde el dashboard y pantalla de entregas.
+1. Revisar la subida desde el dashboard y probar todo entre dos equipos
+   reales (secciones 0 y 1).
+2. Pantalla de entregas, con reintentar y descartar.
 3. Login: administrador, token inicial y credencial por dispositivo.
 4. Papelera, política de caché y archivos fijados.
 5. Restaurar respaldos y los demás destinos.

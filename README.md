@@ -13,8 +13,8 @@ Lo que ya existe, en el orden en que viaja un archivo:
 | Pieza | Qué hace | Sección |
 | --- | --- | --- |
 | Asistente y cubículo | Crear un Root o unir un equipo a uno, por Tailscale | «Configuración inicial» |
-| Espacios | Una carpeta por contenedor, con tipos y límites | «Cubik Space» |
-| Subida | tus, por partes y reanudable, al buzón del Root | «Subida de archivos» |
+| Espacios | Una carpeta por contenedor, con tipos y límites. El Root ve también, sin poder editarlos, los de las otras computadoras | «Cubik Space» |
+| Subida | tus, por partes y reanudable, al buzón del Root, desde el dashboard de cualquier equipo | «Subida de archivos» |
 | Entrega | Del buzón al espacio de destino, con cola, reintentos y acuse | «Entrega de archivos» |
 | Índice | Catálogo de todos los espacios en el Root y listado real | «Índice y listado de archivos» |
 | Lectura | Por rangos, con caché de bloques en el Root | «Lectura de archivos y caché de bloques» |
@@ -26,8 +26,8 @@ Tres cosas que conviene saber antes de usarlo:
 - **No hay login.** La API acepta al propio equipo y a los dispositivos del
   cubículo identificados por Tailscale. No lo publiques fuera de `127.0.0.1` y
   de tu red de Tailscale.
-- **El dashboard todavía no sube archivos.** La subida existe en la API; el
-  botón «Subir archivos» está deshabilitado. Tampoco borra, mueve ni comparte.
+- **El dashboard sube archivos, y nada más.** Todavía no borra, mueve ni
+  comparte, y no muestra qué espera en el buzón.
 - **El movimiento de archivos está probado con tests de servicio**, no entre
   dos computadoras reales ni en un navegador.
 
@@ -321,10 +321,41 @@ Límites:
   en el espacio, las reservas de subidas activas y lo que espera en el buzón.
   La cantidad máxima de archivos de un espacio se guarda, pero aún no se
   aplica.
-- **El dashboard no sube todavía.** No hay cliente tus en la UI: el botón
-  «Subir archivos» está deshabilitado y la subida solo se alcanza por la API.
 - El `spaceId` de cualquier espacio del cubículo, propio o de otra computadora,
   sale de `GET /files/storages`.
+
+### Subir desde el dashboard
+
+El botón «Subir» de la pantalla Archivos abre un panel: se elige el espacio de
+destino entre los que están listos, se añaden uno o varios archivos (con el
+selector o arrastrándolos) y cada uno muestra su progreso, con «Cancelar» y
+«Reintentar». Usa `tus-js-client` en partes de 8 MiB. Si el Root rechaza la
+subida, el panel dice el motivo (cuota, tamaño, tipo, espacio que ya no
+existe).
+
+- **En un miembro, la subida pasa por su Root.** El navegador habla solo con
+  la API de su propio equipo. Esa API releva cada petición tus al Root por
+  Tailscale, sin acumular la parte en memoria, y el Root reconoce al equipo
+  por su dirección, como en el resto del cubículo. Solo se releva lo que llega
+  desde el propio equipo (`local_only`, 403). Si el Root no responde, el
+  miembro contesta 503 con `root_unreachable` y la subida se puede reintentar.
+- **Lo que el navegador recuerda es un archivo camino de un espacio.** Una
+  subida cortada sigue desde donde quedó si se reintenta hacia el mismo
+  espacio. Hacia otro espacio empieza de nuevo.
+- **«En el buzón» no es «en el espacio».** El panel termina cuando el Root
+  tiene el archivo. La entrega va después, y el archivo aparece en la lista
+  cuando el espacio lo confirma.
+
+Límites del panel:
+
+- No elige solo el espacio con más sitio y no pausa. Si se cierra la pestaña
+  hay que volver a elegir el archivo; hacia el mismo espacio sigue desde donde
+  quedó.
+- **Archivos muy grandes a través de un miembro.** Al llegar el último byte el
+  Root calcula el SHA-256 del archivo entero antes de responder. El relevo
+  corta una petición que pasa 30 segundos sin tráfico y nginx a los 60, así
+  que el cierre de un archivo de muchos gigabytes puede darse por fallido
+  aunque el Root lo haya recibido. No está medido en un equipo real.
 
 ## Entrega de archivos
 
