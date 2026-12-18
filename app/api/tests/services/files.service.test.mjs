@@ -1360,6 +1360,91 @@ test('Si el nombre nuevo desaparece justo al soltar el viejo, el contenido vuelv
   }
 });
 
+test('El contenido que vuelve es idéntico aunque cada escritura entre a medias, con sus permisos y su fecha', async () => {
+  const scratch = process.env.KIROCREW_SCRATCH ?? tmpdir();
+  const base = mkdtempSync(join(scratch, 'cubik-rewrite-'));
+  const origin = join(base, 'grande.bin');
+  const destination = join(base, 'destino.bin');
+  const content = Buffer.alloc(3 * 1024 * 1024 + 17);
+  for (let index = 0; index < content.length; index++) {
+    content[index] = (index * 31 + (index >> 9)) & 0xff;
+  }
+  const modified = new Date('2020-01-02T03:04:05.000Z');
+  const { unlink } = fsPromises;
+  const probe = await fsPromises.open(base);
+  const handles = Object.getPrototypeOf(probe);
+  const write = handles.write;
+  let injected = false;
+
+  await probe.close();
+  writeFileSync(origin, content);
+  await fsPromises.chmod(origin, 0o640);
+  await fsPromises.utimes(origin, modified, modified);
+  fsPromises.unlink = async (path) => {
+    if (!injected && String(path).endsWith('file')) {
+      injected = true;
+      await unlink(destination);
+    }
+    return unlink(path);
+  };
+  // The disk takes only part of what each call gives it.
+  handles.write = function (buffer, offset, length, position) {
+    return write.call(this, buffer, offset, Math.min(length, 70_001), position);
+  };
+  try {
+    await assert.rejects(
+      new SpaceFileOperations(base).move('grande.bin', '', 'destino.bin'),
+      (error) => error.code === 'file_changed',
+    );
+    assert.equal(injected, true);
+    assert.equal(readFileSync(origin).equals(content), true);
+
+    const details = await fsPromises.lstat(origin);
+    assert.equal(details.mode & 0o777, 0o640);
+    assert.equal(details.mtime.toISOString(), modified.toISOString());
+    assert.deepEqual(readdirSync(join(base, '.cubik-staging')), []);
+  } finally {
+    fsPromises.unlink = unlink;
+    handles.write = write;
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('Lo apartado vuelve a la raíz del espacio si su carpeta desaparece a medio camino', async () => {
+  const scratch = process.env.KIROCREW_SCRATCH ?? tmpdir();
+  const base = mkdtempSync(join(scratch, 'cubik-folder-gone-'));
+  const { link } = fsPromises;
+  let removed = false;
+
+  mkdirSync(join(base, 'fotos'));
+  writeFileSync(join(base, 'fotos', 'a.jpg'), 'foto');
+  try {
+    await assert.rejects(
+      new SpaceFileOperations(base, {
+        afterDestinationLinked: async () => {
+          // The new name goes away, so what is set aside has to go back,
+          // and its folder is removed just before it does.
+          await fsPromises.unlink(join(base, 'b.jpg'));
+          fsPromises.link = async (from, to) => {
+            if (!removed && String(to) === join(base, 'fotos', 'a.jpg')) {
+              removed = true;
+              await fsPromises.rmdir(join(base, 'fotos'));
+            }
+            return link(from, to);
+          };
+        },
+      }).move('fotos/a.jpg', '', 'b.jpg'),
+      (error) => error.code === 'file_changed',
+    );
+    assert.equal(removed, true);
+    assert.equal(readFileSync(join(base, 'a.jpg'), 'utf8'), 'foto');
+    assert.deepEqual(readdirSync(join(base, '.cubik-staging')), []);
+  } finally {
+    fsPromises.link = link;
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('Devolver una carpeta apartada no ocupa una carpeta vacía que apareció', async () => {
   const scratch = process.env.KIROCREW_SCRATCH ?? tmpdir();
   const base = mkdtempSync(join(scratch, 'cubik-folder-back-'));

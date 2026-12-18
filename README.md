@@ -619,7 +619,8 @@ petición; no espera al siguiente recorrido.
     nombres tiene un archivo y soltar uno son dos pasos, y entre ellos el otro
     nombre puede desaparecer. Por eso el archivo se mantiene abierto mientras
     se suelta: si resultó ser su último nombre, su contenido se escribe de
-    nuevo en su ruta, en un archivo nuevo.
+    nuevo dentro de la carpeta de la operación, con sus permisos y su fecha, y
+    desde ahí vuelve a su ruta como cualquier otra cosa apartada.
 - El orden es: se crea el nombre nuevo, se aparta el viejo, se comprueba y se
   suelta. El archivo nunca queda sin nombre.
 - Si otra aplicación guarda el archivo en ese instante, Cubik conserva el que
@@ -680,10 +681,17 @@ Límites de esta fase:
   una carpeta montada desde otro disco dentro del Space), el archivo queda con
   los dos nombres y la operación responde con error.
 - Una carpeta que toma el nombre de un archivo en ese instante se devuelve
-  sobre una carpeta vacía creada en ese mismo momento, nunca sobre una ajena.
+  sobre una carpeta vacía creada en ese mismo momento. Si alguien cambia esa
+  carpeta por otra vacía antes de que termine, se ocupa la suya.
+- Lo apartado vuelve a su carpeta; si esta desaparece, a la raíz del Space; y
+  si hay cien nombres ocupados, a uno con «recuperado» y un código. Si ni así
+  puede volver, se queda apartado con su nota hasta el siguiente arranque.
 - Escribir de nuevo un contenido que se quedó sin nombre necesita poder leer
   el archivo y que haya sitio en el disco. Si en ese mismo instante falta
-  alguna de las dos cosas, ese contenido no se puede devolver.
+  alguna de las dos cosas, ese contenido no se puede devolver. El archivo
+  nuevo conserva permisos y fecha, pero no dueño, ACL ni atributos extendidos.
+- Ninguna llamada al disco tiene tiempo límite. Una carpeta montada que deje
+  de responder detiene la cola de operaciones de ese Space.
 - Los sistemas de archivos sin enlaces duros no pueden mover archivos desde
   Cubik por ahora; el archivo queda intacto en su ruta original.
 

@@ -86,6 +86,16 @@ equipo. Falta:
 
 ### En el agente del espacio
 
+- [ ] **Probar renombrar, mover, papelera y restaurar en un equipo real**, con
+      archivos de prueba, antes de usarlo con archivos que importen. Solo
+      tiene tests sobre carpetas temporales.
+- [ ] Mover sin las carreras que quedan, con llamadas que Node no ofrece
+      (`renameat2` sin reemplazo y operaciones relativas a una carpeta
+      abierta). Hoy se cubren apartando cada nombre antes de soltarlo; los
+      límites están en el README, «Operaciones sobre archivos».
+- [ ] Tiempo límite en las operaciones de disco: una carpeta montada que no
+      responde detiene la cola de su Space.
+- [ ] Limpiar las carpetas vacías que queden en `.cubik-staging`.
 - [ ] **Vigilar la carpeta** en vez de recorrerla entera cada minuto (§13,
       `chokidar`). Con cientos de miles de archivos el recorrido es lento.
 - [ ] **Hash del contenido en el índice**, calculado después con prioridad

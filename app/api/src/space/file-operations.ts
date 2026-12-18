@@ -284,7 +284,7 @@ export class SpaceFileOperations {
       if (
         captured.isFile() &&
         sameIdentity(captured, original) &&
-        (await this.release(aside, source)) === 'released'
+        (await this.release(aside)) === 'released'
       ) {
         await this.cleanOperation(operation);
         return original;
@@ -325,7 +325,7 @@ export class SpaceFileOperations {
     }
 
     const taken = await lstat(aside);
-    if (taken.isFile() && (await this.release(aside, path)) !== 'kept') return;
+    if (taken.isFile() && (await this.release(aside)) === 'released') return;
     await this.putBack(path, aside, taken);
   }
 
@@ -333,13 +333,10 @@ export class SpaceFileOperations {
    * Lets go of a name that was set aside, when the file is seen to have
    * another. Seeing it and letting go are two steps, and the other name can
    * go away in between. So the file is held open across them: if this turns
-   * out to have been its last name, its content is still there to be written
-   * back to `home`.
+   * out to have been its last name, its content is written again where it
+   * was set aside, and the answer is that it was kept.
    */
-  private async release(
-    aside: string,
-    home: string,
-  ): Promise<'kept' | 'released' | 'rewritten'> {
+  private async release(aside: string): Promise<'kept' | 'released'> {
     // A file that cannot be read cannot be held. It is let go on what was
     // seen alone.
     const held = await open(
@@ -352,71 +349,64 @@ export class SpaceFileOperations {
       await unlink(aside);
       if (!held || (await held.stat()).nlink > 0) return 'released';
 
-      await this.writeBack(held, home);
-      return 'rewritten';
+      await this.rewrite(held, aside);
+      return 'kept';
     } finally {
       await held?.close().catch(() => undefined);
     }
   }
 
-  /** Writes a file that lost its last name into a new one, never over one. */
-  private async writeBack(held: FileHandle, home: string): Promise<void> {
+  /**
+   * Writes a file that lost its last name again, in the operation's own
+   * folder: nobody else writes there, and from there it goes back to its
+   * place like anything else that was set aside.
+   */
+  private async rewrite(held: FileHandle, aside: string): Promise<void> {
     const details = await held.stat();
-    const name = basename(home);
-    let folder = folderOf(home);
+    const out = await open(aside, 'wx', 0o600);
 
-    if (
-      !(await this.ensureFolders(folder).then(
-        () => true,
-        () => false,
-      ))
-    ) {
-      folder = '';
-    }
+    try {
+      const buffer = Buffer.allocUnsafe(1024 * 1024);
 
-    for (let number = 1; number <= 100; number++) {
-      const candidate = join(
-        this.absolute(folder),
-        number === 1 ? name : numberedName(name, number),
-      );
-      let out: FileHandle;
+      for (let position = 0; ;) {
+        const { bytesRead } = await held.read(
+          buffer,
+          0,
+          buffer.length,
+          position,
+        );
 
-      try {
-        out = await open(candidate, 'wx', details.mode & 0o777);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
-        throw error;
-      }
-
-      try {
-        const buffer = Buffer.allocUnsafe(1024 * 1024);
-
-        for (let position = 0; ;) {
-          const { bytesRead } = await held.read(
+        if (bytesRead === 0) break;
+        // One call may take only part of what it is given.
+        for (let written = 0; written < bytesRead;) {
+          const { bytesWritten } = await out.write(
             buffer,
-            0,
-            buffer.length,
-            position,
+            written,
+            bytesRead - written,
+            position + written,
           );
 
-          if (bytesRead === 0) break;
-          await out.write(buffer, 0, bytesRead, position);
-          position += bytesRead;
+          written += bytesWritten;
         }
-        await out.sync();
-        await out.utimes(details.atime, details.mtime);
-      } finally {
-        await out.close();
+        position += bytesRead;
       }
-      return;
+      await out.chmod(details.mode & 0o7777);
+      await out.utimes(details.atime, details.mtime);
+      await out.sync();
+    } catch (error) {
+      // Half of a file is not the file.
+      await unlink(aside).catch(() => undefined);
+      throw error;
+    } finally {
+      await out.close().catch(() => undefined);
     }
-    throw new FileOperationError('name_taken');
   }
 
   /**
    * Returns what was set aside to the name it was taken from, or to a numbered
-   * one next to it. Each kind goes back with a call that cannot write over a
-   * file. What cannot go back stays set aside, with its origin, for the next
+   * one next to it, with a call that cannot write over a file. Its folder
+   * comes first; if that is gone and cannot be made again, the top of the
+   * Space. What cannot go back stays set aside, with its origin, for the next
    * start.
    */
   private async putBack(
@@ -424,46 +414,44 @@ export class SpaceFileOperations {
     aside: string,
     details: Stats,
   ): Promise<void> {
-    let folder = folderOf(path);
     const name = basename(path);
 
-    // The folder it was in may be gone by now.
-    if (
-      !(await this.ensureFolders(folder).then(
-        () => true,
-        () => false,
-      ))
-    ) {
-      folder = '';
-    }
+    for (const folder of new Set([folderOf(path), ''])) {
+      if (
+        !(await this.ensureFolders(folder).then(
+          () => true,
+          () => false,
+        ))
+      ) {
+        continue;
+      }
 
-    for (let number = 1; number <= 100; number++) {
-      const candidate = join(
-        this.absolute(folder),
-        number === 1 ? name : numberedName(name, number),
-      );
+      for (let number = 1; number <= 101; number++) {
+        const candidate = join(this.absolute(folder), nameFor(name, number));
 
-      try {
-        if (details.isFile()) {
-          await link(aside, candidate);
-          // Kept means the name just made is already gone again: the next
-          // one is tried.
-          if ((await this.release(aside, path)) === 'kept') continue;
-        } else if (details.isSymbolicLink()) {
-          await symlink(await readlink(aside), candidate);
-          await unlink(aside);
-        } else if (details.isDirectory()) {
-          // A folder goes back onto an empty one made right here, so the
-          // only folder it can take the place of is that one.
-          await mkdir(candidate);
-          await rename(aside, candidate);
-        }
-        return;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code ?? '';
+        try {
+          if (details.isFile()) {
+            await link(aside, candidate);
+            // Kept means the name just made is already gone again: the next
+            // one is tried.
+            if ((await this.release(aside)) === 'kept') continue;
+          } else if (details.isSymbolicLink()) {
+            await symlink(await readlink(aside), candidate);
+            await unlink(aside);
+          } else if (details.isDirectory()) {
+            // A folder goes back onto an empty one made right here.
+            await mkdir(candidate);
+            await rename(aside, candidate);
+          }
+          return;
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code ?? '';
 
-        if (!['EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR'].includes(code)) {
-          throw error;
+          // The folder went away meanwhile: the next place is tried.
+          if (code === 'ENOENT' && folder !== '') break;
+          if (!['EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EISDIR'].includes(code)) {
+            throw error;
+          }
         }
       }
     }
@@ -500,10 +488,7 @@ export class SpaceFileOperations {
 
       if (!details) continue;
       setAside = true;
-      if (
-        details.isFile() &&
-        (await this.release(aside, home ?? visible)) !== 'kept'
-      ) {
+      if (details.isFile() && (await this.release(aside)) === 'released') {
         continue;
       }
       await this.putBack(home ?? visible, aside, details);
@@ -743,6 +728,17 @@ function resultOf(path: string, details: Stats): FileOperationResult {
 
 function sameIdentity(left: FileIdentity, right: FileIdentity): boolean {
   return left.dev === right.dev && left.ino === right.ino;
+}
+
+/** The name itself, then numbered ones, then one nothing else can have. */
+function nameFor(name: string, number: number): string {
+  if (number === 1) return name;
+  if (number <= 100) return numberedName(name, number);
+
+  const extension = extname(name);
+  const stem = extension ? name.slice(0, -extension.length) : name;
+
+  return `${stem} (recuperado ${randomUUID().slice(0, 8)})${extension}`;
 }
 
 function numberedName(name: string, number: number): string {
