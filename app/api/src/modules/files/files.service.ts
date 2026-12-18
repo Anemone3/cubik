@@ -10,7 +10,7 @@ import {
 import { InjectDrizzle } from '@nestjs/drizzle';
 
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 
@@ -23,12 +23,15 @@ import {
   cacheEntries,
   deviceEndpoints,
   devices,
+  fileChanges,
   fileLocations,
   filePreviews,
   files,
   fileVersions,
+  pinnedFiles,
   storageLocations,
   storageVolumes,
+  syncConflicts,
 } from '../../db/schema';
 import {
   isIndexPath,
@@ -39,12 +42,16 @@ import {
 import { ROOT_DEVICE_KIND } from '../devices/devices.schema';
 import { DeliveriesService } from '../deliveries/deliveries.service';
 import { MemberSpacesStore } from '../deliveries/member-spaces.store';
-import { SpaceAgentClient } from '../deliveries/space-agent.client';
+import {
+  SpaceAgentClient,
+  type FileAgentOperation,
+  type FileAgentResult,
+} from '../deliveries/space-agent.client';
 import { EventsService } from '../events/events.service';
 import type { Caller } from '../network/caller.service';
 import { MachineNameService } from '../network/tailscale/machine-name.service';
 import { SetupService } from '../setup/setup.service';
-import { kindOfFile } from '../uploads/file-name';
+import { cleanFileName, kindOfFile } from '../uploads/file-name';
 import { SpacesService } from '../spaces/spaces.service';
 
 const VOLUME_KEY = 'spaces';
@@ -62,6 +69,22 @@ export type FileState = 'live' | 'cached' | 'preview' | 'unavailable';
 
 interface Connectivity {
   isConnected(deviceId: string): boolean;
+}
+
+export interface RemoteFileOperations extends Connectivity {
+  operate?(
+    deviceId: string,
+    operation: FileAgentOperation & { spaceId: string },
+  ): Promise<FileAgentResult>;
+}
+
+export interface TrashListItem {
+  id: string;
+  storageId: string;
+  folder: string;
+  name: string;
+  sizeBytes: number;
+  deletedAt: number;
 }
 
 interface SnapshotFile {
@@ -157,7 +180,7 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly cursorStatePath: string;
   private readonly cacheDir: string;
   private readonly previewDir: string;
-  private connectivity: Connectivity | null = null;
+  private connectivity: RemoteFileOperations | null = null;
   private localState: LocalState | null = null;
   private cursorState: CursorState | null = null;
   private syncing: Promise<void> | null = null;
@@ -213,7 +236,7 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
     clearInterval(this.timer);
   }
 
-  attachConnectivity(connectivity: Connectivity): void {
+  attachConnectivity(connectivity: RemoteFileOperations): void {
     this.connectivity = connectivity;
   }
 
@@ -583,6 +606,440 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
     };
   }
 
+  async moveFile(
+    id: string,
+    input: { name?: string; folder?: string },
+    caller: Caller,
+  ): Promise<FileListItem> {
+    this.guard(caller);
+    const record = this.findOperationFile(id, false);
+    const slash = record.path.lastIndexOf('/');
+    const currentFolder = slash < 0 ? '' : record.path.slice(0, slash);
+    const name =
+      input.name === undefined ? record.name : cleanFileName(input.name);
+    if (!name || name.startsWith('.cubik-'))
+      throw new FilesException('filename_invalid');
+    const folder = input.folder === undefined ? currentFolder : input.folder;
+    if (folder !== '' && !isIndexPath(folder))
+      throw new FilesException('path_invalid');
+    const result = await this.runOperation(record, {
+      action: 'move',
+      path: record.path,
+      folder,
+      name,
+    });
+
+    const targetUid = pathUid(record.deviceId, record.spaceId, result.path);
+    this.database.transaction((transaction) => {
+      this.freeUid(transaction, targetUid, record.fileId, Date.now());
+      const fileId = this.rekeyFile(
+        transaction,
+        record.fileId,
+        targetUid,
+        Date.now(),
+      );
+      transaction
+        .update(files)
+        .set({
+          name: basename(result.path),
+          nameKey: result.path.normalize('NFC').toLowerCase(),
+          searchName: basename(result.path)
+            .normalize('NFD')
+            .replace(/\p{Diacritic}/gu, '')
+            .toLowerCase(),
+          extension: extensionOf(basename(result.path)),
+          kind: kindOfFile(basename(result.path)),
+          modifiedAt: result.modifiedAt,
+        })
+        .where(eq(files.id, fileId))
+        .run();
+      transaction
+        .update(fileLocations)
+        .set({
+          relativePath: result.path,
+          pathKey: result.path.normalize('NFC').toLowerCase(),
+          verifiedAt: Date.now(),
+        })
+        .where(eq(fileLocations.id, record.fileLocationId))
+        .run();
+    });
+    this.changed();
+    return (await this.list(caller, { page: 1, pageSize: 200 })).items.find(
+      (file) => file.id === targetUid,
+    )!;
+  }
+
+  async trashFile(
+    id: string,
+    caller: Caller,
+    now: number = Date.now(),
+  ): Promise<void> {
+    this.guard(caller);
+    const record = this.findOperationFile(id, false);
+    const key = randomBytes(32).toString('hex');
+    await this.runOperation(record, {
+      action: 'trash',
+      path: record.path,
+      key,
+      deletedAt: now,
+    });
+    const cachedObjects = this.database
+      .select({ key: cacheEntries.objectKey })
+      .from(cacheEntries)
+      .innerJoin(fileVersions, eq(fileVersions.id, cacheEntries.versionId))
+      .where(eq(fileVersions.fileId, record.fileId))
+      .all();
+    this.database.transaction((transaction) => {
+      this.removeByUid(transaction, id, now);
+      this.rekeyFile(transaction, record.fileId, `trash:${key}`, now);
+    });
+    await Promise.all(
+      cachedObjects.map(({ key }) =>
+        rm(join(this.cacheDir, key), { force: true }),
+      ),
+    );
+    this.changed();
+  }
+
+  async listTrash(caller: Caller): Promise<TrashListItem[]> {
+    this.guard(caller);
+    const allowed = new Set(
+      (await this.listStorages(caller)).map((item) => item.id),
+    );
+    return this.database
+      .select({
+        id: files.uid,
+        storageId: files.locationId,
+        name: files.name,
+        deletedAt: files.deletedAt,
+        sizeBytes: fileVersions.sizeBytes,
+        path: fileLocations.relativePath,
+      })
+      .from(files)
+      .innerJoin(
+        fileVersions,
+        and(
+          eq(fileVersions.fileId, files.id),
+          eq(fileVersions.isCurrent, true),
+        ),
+      )
+      .innerJoin(fileLocations, eq(fileLocations.versionId, fileVersions.id))
+      .where(
+        and(
+          sql`${files.deletedAt} IS NOT NULL`,
+          sql`${files.uid} LIKE 'trash:%'`,
+        ),
+      )
+      .orderBy(desc(files.deletedAt))
+      .all()
+      .filter((row) => allowed.has(row.storageId))
+      .map((row) => {
+        const slash = row.path.lastIndexOf('/');
+        return {
+          id: row.id,
+          storageId: row.storageId,
+          folder: slash < 0 ? '' : row.path.slice(0, slash),
+          name: row.name,
+          sizeBytes: row.sizeBytes,
+          deletedAt: row.deletedAt!,
+        };
+      });
+  }
+
+  async restoreFile(id: string, caller: Caller): Promise<FileListItem> {
+    this.guard(caller);
+    const record = this.findOperationFile(id, true);
+    const key = trashKeyFromUid(id);
+    const result = await this.runOperation(record, {
+      action: 'restore',
+      key,
+    });
+    const targetUid = pathUid(record.deviceId, record.spaceId, result.path);
+    this.database.transaction((transaction) => {
+      this.freeUid(transaction, targetUid, record.fileId, Date.now());
+      const fileId = this.rekeyFile(
+        transaction,
+        record.fileId,
+        targetUid,
+        Date.now(),
+      );
+      transaction
+        .update(files)
+        .set({
+          name: basename(result.path),
+          nameKey: result.path.normalize('NFC').toLowerCase(),
+          searchName: basename(result.path)
+            .normalize('NFD')
+            .replace(/\p{Diacritic}/gu, '')
+            .toLowerCase(),
+          extension: extensionOf(basename(result.path)),
+          kind: kindOfFile(basename(result.path)),
+          modifiedAt: result.modifiedAt,
+          deletedAt: null,
+        })
+        .where(eq(files.id, fileId))
+        .run();
+      transaction
+        .update(fileLocations)
+        .set({
+          relativePath: result.path,
+          pathKey: result.path.normalize('NFC').toLowerCase(),
+          verifiedAt: Date.now(),
+          removedAt: null,
+        })
+        .where(eq(fileLocations.id, record.fileLocationId))
+        .run();
+    });
+    this.changed();
+    return (await this.list(caller, { page: 1, pageSize: 200 })).items.find(
+      (file) => file.id === targetUid,
+    )!;
+  }
+
+  private findOperationFile(uid: string, deleted: boolean) {
+    const row = this.database
+      .select({
+        fileId: files.id,
+        name: files.name,
+        path: fileLocations.relativePath,
+        fileLocationId: fileLocations.id,
+        locationId: storageLocations.id,
+        spaceId: storageLocations.locationKey,
+        deviceId: storageVolumes.deviceId,
+        deviceKind: devices.kind,
+      })
+      .from(files)
+      .innerJoin(
+        fileVersions,
+        and(
+          eq(fileVersions.fileId, files.id),
+          eq(fileVersions.isCurrent, true),
+        ),
+      )
+      .innerJoin(fileLocations, eq(fileLocations.versionId, fileVersions.id))
+      .innerJoin(storageLocations, eq(storageLocations.id, files.locationId))
+      .innerJoin(
+        storageVolumes,
+        eq(storageVolumes.id, storageLocations.volumeId),
+      )
+      .innerJoin(devices, eq(devices.id, storageVolumes.deviceId))
+      .where(
+        and(
+          eq(files.uid, uid),
+          deleted
+            ? sql`${files.deletedAt} IS NOT NULL`
+            : isNull(files.deletedAt),
+          deleted
+            ? sql`${fileLocations.removedAt} IS NOT NULL`
+            : isNull(fileLocations.removedAt),
+        ),
+      )
+      .get();
+    if (!row)
+      throw new FilesException(
+        deleted ? 'trash_not_found' : 'file_not_found',
+        HttpStatus.NOT_FOUND,
+      );
+    return row;
+  }
+
+  private freeUid(
+    transaction: IndexTransaction,
+    uid: string,
+    exceptFileId: number,
+    now: number,
+  ): void {
+    const occupied = transaction
+      .select({ id: files.id, deletedAt: files.deletedAt })
+      .from(files)
+      .where(eq(files.uid, uid))
+      .get();
+    if (!occupied || occupied.id === exceptFileId) return;
+
+    if (occupied.deletedAt === null) {
+      this.removeByUid(transaction, uid, now);
+    }
+    this.rekeyFile(transaction, occupied.id, `gone:${randomUUID()}`, now);
+  }
+
+  /**
+   * Changes an immutable file identity by cloning its row and versions, then
+   * moving every reference before deleting the old identities.
+   */
+  private rekeyFile(
+    transaction: IndexTransaction,
+    fileId: number,
+    uid: string,
+    now: number,
+  ): number {
+    const current = transaction
+      .select({
+        uid: files.uid,
+        locationId: files.locationId,
+        parentId: files.parentId,
+        kind: files.kind,
+        name: files.name,
+        nameKey: files.nameKey,
+        searchName: files.searchName,
+        extension: files.extension,
+        modifiedAt: files.modifiedAt,
+        deletedAt: files.deletedAt,
+      })
+      .from(files)
+      .where(eq(files.id, fileId))
+      .get();
+    if (!current)
+      throw new FilesException('file_not_found', HttpStatus.NOT_FOUND);
+    if (current.uid === uid) return fileId;
+
+    const nextFileId = transaction
+      .insert(files)
+      .values({
+        uid,
+        locationId: current.locationId,
+        parentId: current.parentId,
+        kind: current.kind,
+        name: current.name,
+        nameKey: current.nameKey,
+        searchName: current.searchName,
+        extension: current.extension,
+        modifiedAt: current.modifiedAt,
+        // Avoid the live-name unique index until the old row is gone.
+        deletedAt: current.deletedAt ?? now,
+      })
+      .returning({ id: files.id })
+      .get().id;
+    const versions = transaction
+      .select({
+        id: fileVersions.id,
+        uid: fileVersions.uid,
+        versionNumber: fileVersions.versionNumber,
+        isCurrent: fileVersions.isCurrent,
+        sizeBytes: fileVersions.sizeBytes,
+        mimeType: fileVersions.mimeType,
+        checksumAlgorithm: fileVersions.checksumAlgorithm,
+        checksum: fileVersions.checksum,
+        createdAt: fileVersions.createdAt,
+      })
+      .from(fileVersions)
+      .where(eq(fileVersions.fileId, fileId))
+      .all();
+
+    for (const version of versions) {
+      const suffix = version.uid.startsWith(`${current.uid}:`)
+        ? version.uid.slice(current.uid.length)
+        : `:${version.versionNumber}:${version.createdAt}:${version.sizeBytes}`;
+      const nextVersionId = transaction
+        .insert(fileVersions)
+        .values({
+          uid: `${uid}${suffix}`,
+          fileId: nextFileId,
+          versionNumber: version.versionNumber,
+          isCurrent: version.isCurrent,
+          sizeBytes: version.sizeBytes,
+          mimeType: version.mimeType,
+          checksumAlgorithm: version.checksumAlgorithm,
+          checksum: version.checksum,
+          createdAt: version.createdAt,
+        })
+        .returning({ id: fileVersions.id })
+        .get().id;
+      transaction
+        .update(fileLocations)
+        .set({ versionId: nextVersionId })
+        .where(eq(fileLocations.versionId, version.id))
+        .run();
+      transaction
+        .update(cacheEntries)
+        .set({ versionId: nextVersionId })
+        .where(eq(cacheEntries.versionId, version.id))
+        .run();
+      transaction
+        .update(filePreviews)
+        .set({ versionId: nextVersionId })
+        .where(eq(filePreviews.versionId, version.id))
+        .run();
+      transaction
+        .update(fileChanges)
+        .set({ versionId: nextVersionId })
+        .where(eq(fileChanges.versionId, version.id))
+        .run();
+      transaction
+        .update(syncConflicts)
+        .set({ competingVersionId: nextVersionId })
+        .where(eq(syncConflicts.competingVersionId, version.id))
+        .run();
+    }
+
+    transaction
+      .update(pinnedFiles)
+      .set({ fileId: nextFileId })
+      .where(eq(pinnedFiles.fileId, fileId))
+      .run();
+    transaction
+      .update(files)
+      .set({ parentId: nextFileId })
+      .where(eq(files.parentId, fileId))
+      .run();
+    transaction
+      .update(fileChanges)
+      .set({ fileUid: uid })
+      .where(eq(fileChanges.fileUid, current.uid))
+      .run();
+    transaction
+      .delete(fileVersions)
+      .where(eq(fileVersions.fileId, fileId))
+      .run();
+    transaction.delete(files).where(eq(files.id, fileId)).run();
+    transaction
+      .update(files)
+      .set({ deletedAt: current.deletedAt })
+      .where(eq(files.id, nextFileId))
+      .run();
+    return nextFileId;
+  }
+
+  private async runOperation(
+    record: ReturnType<FilesService['findOperationFile']>,
+    operation: FileAgentOperation,
+  ): Promise<FileAgentResult> {
+    try {
+      if (record.deviceKind === ROOT_DEVICE_KIND) {
+        return new SpaceAgentClient(
+          await this.spaces.getAgent(record.spaceId),
+        ).operate(operation);
+      }
+      if (!this.connectivity?.isConnected(record.deviceId)) {
+        throw new FilesException(
+          'owner_offline',
+          HttpStatus.SERVICE_UNAVAILABLE,
+        );
+      }
+      if (!this.connectivity.operate) {
+        throw new FilesException('owner_outdated', HttpStatus.CONFLICT);
+      }
+      return await this.connectivity.operate(record.deviceId, {
+        ...operation,
+        spaceId: record.spaceId,
+      });
+    } catch (error) {
+      if (error instanceof FilesException) throw error;
+      const code = problemCode(error) || 'operation_failed';
+      throw new FilesException(
+        code,
+        code === 'owner_offline'
+          ? HttpStatus.SERVICE_UNAVAILABLE
+          : code === 'file_not_found' || code === 'trash_not_found'
+            ? HttpStatus.NOT_FOUND
+            : code === 'name_taken' || code === 'file_changed'
+              ? HttpStatus.CONFLICT
+              : code === 'move_unsupported'
+                ? HttpStatus.NOT_IMPLEMENTED
+                : HttpStatus.BAD_REQUEST,
+      );
+    }
+  }
+
   recordDelivered(
     transaction: IndexTransaction,
     file: {
@@ -702,7 +1159,12 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
             eq(fileVersions.isCurrent, true),
           ),
         )
-        .where(and(eq(files.locationId, locationId), isNull(files.deletedAt)))
+        .where(
+          and(
+            eq(files.locationId, locationId),
+            sql`(${files.deletedAt} IS NULL OR ${files.uid} LIKE 'trash:%')`,
+          ),
+        )
         .get()?.bytes ?? 0,
     );
   }
@@ -853,34 +1315,44 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
     checksum?: string,
   ): boolean {
     requireIndexPath(file.path);
-    const uid = `${deviceId}:${spaceId}:${file.path}`;
-    const existing = transaction
-      .select({
-        id: files.id,
-        modifiedAt: files.modifiedAt,
-        deletedAt: files.deletedAt,
-        versionId: fileVersions.id,
-        versionNumber: fileVersions.versionNumber,
-        sizeBytes: fileVersions.sizeBytes,
-        path: fileLocations.relativePath,
-      })
-      .from(files)
-      .leftJoin(
-        fileVersions,
+    const uid = pathUid(deviceId, spaceId, file.path);
+    const findExisting = (where: ReturnType<typeof eq>) =>
+      transaction
+        .select({
+          id: files.id,
+          modifiedAt: files.modifiedAt,
+          deletedAt: files.deletedAt,
+          versionId: fileVersions.id,
+          versionNumber: fileVersions.versionNumber,
+          sizeBytes: fileVersions.sizeBytes,
+          path: fileLocations.relativePath,
+        })
+        .from(files)
+        .leftJoin(
+          fileVersions,
+          and(
+            eq(fileVersions.fileId, files.id),
+            eq(fileVersions.isCurrent, true),
+          ),
+        )
+        .leftJoin(
+          fileLocations,
+          and(
+            eq(fileLocations.versionId, fileVersions.id),
+            isNull(fileLocations.removedAt),
+          ),
+        )
+        .where(where)
+        .get();
+    const existing =
+      findExisting(eq(files.uid, uid)) ??
+      findExisting(
         and(
-          eq(fileVersions.fileId, files.id),
-          eq(fileVersions.isCurrent, true),
-        ),
-      )
-      .leftJoin(
-        fileLocations,
-        and(
-          eq(fileLocations.versionId, fileVersions.id),
-          isNull(fileLocations.removedAt),
-        ),
-      )
-      .where(eq(files.uid, uid))
-      .get();
+          eq(files.locationId, locationId),
+          eq(fileLocations.pathKey, file.path.normalize('NFC').toLowerCase()),
+          isNull(files.deletedAt),
+        )!,
+      );
 
     if (
       existing &&
@@ -1029,7 +1501,28 @@ export class FilesService implements OnApplicationBootstrap, OnModuleDestroy {
     now: number,
   ): boolean {
     requireIndexPath(path);
-    return this.removeByUid(transaction, `${deviceId}:${spaceId}:${path}`, now);
+    const uid = pathUid(deviceId, spaceId, path);
+    const current = transaction
+      .select({ path: fileLocations.relativePath })
+      .from(files)
+      .innerJoin(
+        fileVersions,
+        and(
+          eq(fileVersions.fileId, files.id),
+          eq(fileVersions.isCurrent, true),
+        ),
+      )
+      .innerJoin(
+        fileLocations,
+        and(
+          eq(fileLocations.versionId, fileVersions.id),
+          isNull(fileLocations.removedAt),
+        ),
+      )
+      .where(eq(files.uid, uid))
+      .get();
+    if (current && current.path !== path) return false;
+    return this.removeByUid(transaction, uid, now);
   }
 
   private removeByUid(
@@ -1402,4 +1895,14 @@ async function readJson<T>(path: string, fallback: T): Promise<T> {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function pathUid(deviceId: string, spaceId: string, path: string): string {
+  return `${deviceId}:${spaceId}:${path}`;
+}
+
+function trashKeyFromUid(uid: string): string {
+  const match = /^trash:([a-f0-9]{64})$/.exec(uid);
+  if (!match) throw new FilesException('trash_not_found', HttpStatus.NOT_FOUND);
+  return match[1];
 }

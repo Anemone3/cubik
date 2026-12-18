@@ -45,9 +45,8 @@ equipo. Falta:
       un espacio concreto.
 - [ ] Pausar una subida, y seguirla tras cerrar la pestaña sin volver a
       elegir el archivo.
-- [ ] Descargar, compartir y enviar a la papelera lo seleccionado. Los tres
-      botones están deshabilitados.
-- [ ] Renombrar, mover y borrar un archivo. No hay endpoint ni pantalla.
+- [ ] Descargar y compartir lo seleccionado. Esos dos botones siguen
+      deshabilitados; enviar la selección a la papelera ya funciona.
 - [ ] Búsqueda por tipo y fecha (§4). Hoy solo por nombre, en el navegador.
 - [ ] Virtualizar la lista: la pantalla pide todas las páginas y dibuja todas
       las filas.
@@ -76,10 +75,14 @@ equipo. Falta:
 - [ ] **Archivos fijados.** `pinned_files` exige un usuario; depende del login.
 - [ ] Lectura por adelantado en lecturas secuenciales, y respuestas con varios
       rangos.
-- [ ] **Papelera** con retención configurable (§4), y propagar los borrados a
-      la caché (§10).
+- [ ] **Vaciar la papelera** de forma explícita y segura.
+- [ ] **Retención configurable** y purga automática de la papelera (§4).
+- [ ] Operar sobre carpetas: renombrar, mover, papelera y restaurar.
+- [ ] Mover archivos entre Spaces, con copia verificada antes de retirar el origen.
 - [ ] Borrar de SQLite las filas de un espacio eliminado o de un dispositivo
       revocado. Hoy solo se ocultan.
+- [ ] Compactar tombstones internos `gone:<uuid>` y su historial cuando ya no
+      hagan falta para reconciliar escaneos atrasados.
 
 ### En el agente del espacio
 

@@ -11,6 +11,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 
 import { createAgentHandler } from './agent';
+import { SpaceFileOperations } from './file-operations';
 import { scanSpace } from './index';
 import { IncomingFiles, PARTIAL_MAX_AGE_MS } from './incoming';
 import { becomeOwnerOf } from './owner';
@@ -112,6 +113,8 @@ async function main(): Promise<void> {
   );
 
   const incoming = new IncomingFiles(MOUNT);
+  const fileOperations = new SpaceFileOperations(MOUNT);
+  await fileOperations.recover();
   const server = createServer(
     createAgentHandler({
       token,
@@ -121,6 +124,7 @@ async function main(): Promise<void> {
       readRange: (input) => readSpaceRange(MOUNT, input),
       generatePreview: (path, variant, size, modifiedAt) =>
         generatePreview(MOUNT, path, variant, size, modifiedAt),
+      fileOperations,
     }),
   );
   const sweep = () =>

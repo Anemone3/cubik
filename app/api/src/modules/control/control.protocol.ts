@@ -71,6 +71,28 @@ export const deliveryDiscardSchema = z.object({
   spaceId: z.string().regex(/^[a-f0-9]{12}$/),
 });
 
+export const fileOperationSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('move'),
+    spaceId: z.string().regex(/^[a-f0-9]{12}$/),
+    path: z.string().min(1).max(4096),
+    folder: z.string().max(4096),
+    name: z.string().min(1).max(255),
+  }),
+  z.object({
+    action: z.literal('trash'),
+    spaceId: z.string().regex(/^[a-f0-9]{12}$/),
+    path: z.string().min(1).max(4096),
+    key: z.string().regex(/^[a-f0-9]{64}$/),
+    deletedAt: z.number().int().positive(),
+  }),
+  z.object({
+    action: z.literal('restore'),
+    spaceId: z.string().regex(/^[a-f0-9]{12}$/),
+    key: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
+]);
+
 /** PC → Root: it did not work this time, and how to go on. */
 export const fileFailedSchema = z.object({
   transferId: z.uuid(),
@@ -246,7 +268,7 @@ export function isIndexPath(path: string): boolean {
           part !== '' &&
           part !== '.' &&
           part !== '..' &&
-          part !== '.cubik-incoming' &&
+          !part.startsWith('.cubik-') &&
           Buffer.byteLength(part) <= INDEX_PATH_MAX_BYTES,
       )
   );

@@ -7,9 +7,9 @@ import FileActionButton from './FileActionButton.vue'
  * What can be done with the selected files, kept in view while the list
  * scrolls. The actions wait for the backend: they show, and cannot be pressed.
  */
-defineProps<{ count: number }>()
+defineProps<{ count: number; busy?: boolean }>()
 
-defineEmits<{ clear: [] }>()
+defineEmits<{ clear: []; trash: [] }>()
 
 const PENDING = 'todavía no disponible'
 </script>
@@ -26,7 +26,12 @@ const PENDING = 'todavía no disponible'
     <span class="mx-1 h-6 w-px bg-line" />
     <FileActionButton icon="download" :label="`Descargar (${PENDING})`" disabled />
     <FileActionButton icon="share" :label="`Compartir (${PENDING})`" disabled />
-    <FileActionButton icon="trash" :label="`Enviar a la papelera (${PENDING})`" disabled />
+    <FileActionButton
+      icon="trash"
+      label="Enviar a la papelera"
+      :disabled="busy"
+      @click="$emit('trash')"
+    />
     <Button variant="text" @click="$emit('clear')">Quitar selección</Button>
   </div>
 </template>

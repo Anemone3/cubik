@@ -18,7 +18,16 @@ import FileTable from '../components/FileTable.vue'
 import FileToolbar from '../components/FileToolbar.vue'
 import StorageUsageBar from '../components/StorageUsageBar.vue'
 import UploadDrawer from '../components/UploadDrawer.vue'
-import { fileContentUrl, filePreviewUrl } from '../files.api'
+import { HttpError } from '@/shared/lib/http'
+import {
+  fileContentUrl,
+  filePreviewUrl,
+  listTrash,
+  moveFile,
+  renameFile,
+  restoreFile,
+  trashFile,
+} from '../files.api'
 import { FILE_KINDS } from '../files.kinds'
 import {
   filterFiles,
@@ -27,6 +36,7 @@ import {
   summarize,
   type FileEntry,
   type FileSort,
+  type TrashEntry,
 } from '../files.models'
 import { useFilesStore } from '../files.store'
 
@@ -106,12 +116,123 @@ const usedLabel = computed(() =>
     ? `${formatBytes(summary.value.usedBytes)} usados`
     : `${formatBytes(summary.value.usedBytes)} de ${formatBytes(summary.value.capacityBytes)} usados`,
 )
+
+const section = ref<'files' | 'trash'>('files')
+const trash = ref<TrashEntry[]>([])
+const busy = ref(false)
+const actionMessage = ref('')
+
+const CODE_MESSAGE: Record<string, string> = {
+  name_taken: 'Ya existe un archivo con ese nombre.',
+  filename_invalid: 'Ese nombre no es válido.',
+  path_invalid: 'Esa carpeta no es válida.',
+  path_symlink: 'La ruta atraviesa un enlace simbólico y no se puede usar.',
+  target_not_file: 'Solo se puede operar sobre archivos.',
+  owner_offline: 'El equipo dueño está apagado.',
+  owner_outdated: 'El equipo dueño necesita actualizar Cubik.',
+  move_unsupported: 'Este sistema de archivos no permite mover sin riesgo de sobrescribir.',
+  trash_not_found: 'Ese archivo ya no está en la papelera.',
+}
+
+function messageOfAction(error: unknown): string {
+  if (
+    error instanceof HttpError &&
+    error.body &&
+    typeof error.body === 'object' &&
+    'code' in error.body
+  ) {
+    const code = String((error.body as { code: unknown }).code)
+    return CODE_MESSAGE[code] ?? `No se pudo completar la acción (${code}).`
+  }
+  return error instanceof Error ? error.message : 'No se pudo completar la acción.'
+}
+
+async function runAction(action: () => Promise<void>): Promise<void> {
+  if (busy.value) return
+  busy.value = true
+  actionMessage.value = ''
+  try {
+    await action()
+  } catch (error) {
+    actionMessage.value = messageOfAction(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+function askRename(file: FileEntry): void {
+  const name = window.prompt('Nuevo nombre', file.name)
+  if (name === null || name === file.name) return
+  void runAction(async () => {
+    await renameFile(file.id, name)
+    await store.load()
+  })
+}
+
+function askMove(file: FileEntry): void {
+  const folder = window.prompt('Carpeta dentro del mismo espacio (puede ser nueva)', file.folder)
+  if (folder === null || folder === file.folder) return
+  void runAction(async () => {
+    await moveFile(file.id, folder)
+    await store.load()
+  })
+}
+
+function sendToTrash(file: FileEntry): void {
+  if (!window.confirm(`¿Enviar «${file.name}» a la papelera?`)) return
+  void runAction(async () => {
+    await trashFile(file.id)
+    selected.value = selected.value.filter((id) => id !== file.id)
+    await store.load()
+  })
+}
+
+function trashSelected(): void {
+  const ids = [...selected.value]
+  if (!window.confirm(`¿Enviar ${ids.length} archivo(s) a la papelera?`)) return
+  void runAction(async () => {
+    const failures = new Map<string, number>()
+    try {
+      for (const id of ids) {
+        try {
+          await trashFile(id)
+          selected.value = selected.value.filter((selectedId) => selectedId !== id)
+        } catch (error) {
+          const message = messageOfAction(error)
+          failures.set(message, (failures.get(message) ?? 0) + 1)
+        }
+      }
+      if (failures.size > 0) {
+        const detail = [...failures].map(([message, count]) => `${count}× ${message}`).join(' ')
+        actionMessage.value = `${[...failures.values()].reduce((total, count) => total + count, 0)} archivo(s) no se enviaron a la papelera. ${detail}`
+      }
+    } finally {
+      await store.load()
+    }
+  })
+}
+
+function showTrash(): void {
+  section.value = 'trash'
+  void runAction(async () => {
+    trash.value = await listTrash()
+  })
+}
+
+function restore(entry: TrashEntry): void {
+  void runAction(async () => {
+    await restoreFile(entry.id)
+    trash.value = await listTrash()
+    await store.load()
+  })
+}
 </script>
 
 <template>
   <div class="mx-auto flex max-w-5xl flex-col gap-8">
     <PageHeader title="Archivos" subtitle="Lo que guarda el cubículo, por tipo y por espacio.">
       <template #actions>
+        <Button variant="text" :disabled="busy" @click="showTrash">Papelera</Button>
         <Button
           :disabled="readyStorages.length === 0"
           :title="
@@ -127,7 +248,7 @@ const usedLabel = computed(() =>
 
     <AsyncSection :resource="store.library" :retry="store.load">
       <template #default>
-        <div class="flex flex-col gap-10">
+        <div v-if="section === 'files'" class="flex flex-col gap-10">
           <div role="group" aria-label="Espacio" class="flex flex-wrap gap-2">
             <Chip :selected="storageId === null" @click="storageId = null">Todos</Chip>
             <Chip
@@ -196,15 +317,59 @@ const usedLabel = computed(() =>
               :files="visibleFiles"
               :storages="storages"
               @view="viewed = $event"
+              @rename="askRename"
+              @move="askMove"
+              @trash="sendToTrash"
             />
           </section>
 
           <FileSelectionBar
             v-if="selected.length > 0"
             :count="selected.length"
+            :busy="busy"
+            @trash="trashSelected"
             @clear="selected = []"
           />
         </div>
+
+        <section v-else class="flex flex-col gap-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-title-md text-fg">Papelera</h2>
+              <p class="text-body-md text-fg-muted">Los archivos siguen ocupando espacio.</p>
+            </div>
+            <Button variant="text" @click="section = 'files'">Volver a Archivos</Button>
+          </div>
+          <p
+            v-if="trash.length === 0"
+            class="rounded-lg border border-dashed border-line p-8 text-center text-fg-muted"
+          >
+            La papelera está vacía.
+          </p>
+          <ul v-else class="divide-y divide-line-subtle rounded-lg bg-surface">
+            <li
+              v-for="entry in trash"
+              :key="entry.id"
+              class="flex items-center justify-between gap-4 p-4"
+            >
+              <div class="min-w-0">
+                <p class="truncate text-fg">{{ entry.name }}</p>
+                <p class="truncate text-body-sm text-fg-muted">
+                  {{ entry.folder || 'Raíz del espacio' }} · {{ formatBytes(entry.sizeBytes) }}
+                </p>
+              </div>
+              <Button variant="text" :disabled="busy" @click="restore(entry)">Restaurar</Button>
+            </li>
+          </ul>
+        </section>
+
+        <p
+          v-if="actionMessage"
+          role="alert"
+          class="rounded-sm bg-danger-soft p-3 text-body-md text-danger"
+        >
+          {{ actionMessage }}
+        </p>
       </template>
     </AsyncSection>
 

@@ -1,9 +1,14 @@
 import {
+  Body,
   Controller,
+  Delete,
   Get,
   Header,
+  HttpException,
   HttpStatus,
   Param,
+  Patch,
+  Post,
   Put,
   Query,
   Req,
@@ -42,6 +47,15 @@ const listSchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(200).default(100),
 });
 
+const moveSchema = z
+  .object({
+    name: z.string().optional(),
+    folder: z.string().optional(),
+  })
+  .refine(
+    (value) => (value.name === undefined) !== (value.folder === undefined),
+  );
+
 @Controller('files')
 export class FilesController {
   constructor(
@@ -52,6 +66,61 @@ export class FilesController {
     private readonly content: FileContentService,
     private readonly previews: FilePreviewService,
   ) {}
+
+  @Get('trash')
+  @Header('Cache-Control', 'no-store')
+  async trash(@Req() request: CallerSource) {
+    const caller = await this.callers.resolve(request);
+    if (this.setup.getState().role === 'member') {
+      this.requireLocal(caller);
+      return this.fromRoot('/files/trash');
+    }
+    return this.files.listTrash(caller);
+  }
+
+  @Post('trash/:id/restore')
+  async restore(@Req() request: CallerSource, @Param('id') id: string) {
+    const caller = await this.callers.resolve(request);
+    if (this.setup.getState().role === 'member') {
+      this.requireLocal(caller);
+      return this.fromRoot(
+        `/files/trash/${encodeURIComponent(id)}/restore`,
+        'POST',
+      );
+    }
+    return this.files.restoreFile(id, caller);
+  }
+
+  @Patch(':id')
+  async move(
+    @Req() request: CallerSource,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    const input = moveSchema.safeParse(body);
+    if (!input.success) throw new FilesException('operation_invalid');
+    const caller = await this.callers.resolve(request);
+    if (this.setup.getState().role === 'member') {
+      this.requireLocal(caller);
+      return this.fromRoot(
+        `/files/${encodeURIComponent(id)}`,
+        'PATCH',
+        input.data,
+      );
+    }
+    return this.files.moveFile(id, input.data, caller);
+  }
+
+  @Delete(':id')
+  async remove(@Req() request: CallerSource, @Param('id') id: string) {
+    const caller = await this.callers.resolve(request);
+    if (this.setup.getState().role === 'member') {
+      this.requireLocal(caller);
+      return this.fromRoot(`/files/${encodeURIComponent(id)}`, 'DELETE');
+    }
+    await this.files.trashFile(id, caller);
+    return { trashed: true };
+  }
 
   @Get(':id/preview')
   async filePreview(
@@ -271,20 +340,24 @@ export class FilesController {
     }
   }
 
-  private async fromRoot(path: string): Promise<unknown> {
-    const response = await this.join.requestRoot(path);
+  private async fromRoot(
+    path: string,
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE' = 'GET',
+    body?: unknown,
+  ): Promise<unknown> {
+    const response = await this.join.requestRoot(path, { method, body });
 
-    if (response.status !== HttpStatus.OK) {
-      throw new FilesException(
-        response.status === HttpStatus.FORBIDDEN
-          ? 'device_not_registered'
-          : 'root_answer_invalid',
-        response.status === HttpStatus.FORBIDDEN
-          ? HttpStatus.FORBIDDEN
-          : HttpStatus.BAD_GATEWAY,
-      );
-    }
-
-    return response.body;
+    if (response.status >= 200 && response.status < 300) return response.body;
+    const code =
+      typeof response.body === 'object' &&
+      response.body !== null &&
+      'code' in response.body &&
+      typeof response.body.code === 'string'
+        ? response.body.code
+        : 'root_answer_invalid';
+    throw new HttpException(
+      response.body ?? { code, message: code },
+      response.status || HttpStatus.BAD_GATEWAY,
+    );
   }
 }

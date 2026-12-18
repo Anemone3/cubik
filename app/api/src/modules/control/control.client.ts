@@ -35,6 +35,7 @@ import {
   ControlError,
   ControlPeer,
   deliveryDiscardSchema,
+  fileOperationSchema,
   fileFailedAckSchema,
   filePreviewSchema,
   filePullSchema,
@@ -338,6 +339,16 @@ export class ControlClient implements OnApplicationBootstrap, OnModuleDestroy {
           this.targetFor(agent).discard(discarded.data.transferId),
         )
         .then(() => ({}));
+    }
+    if (type === 'file.operation') {
+      const operation = fileOperationSchema.safeParse(data);
+      if (!operation.success) {
+        return Promise.reject(new ControlError('message_invalid'));
+      }
+      const { spaceId, ...agentOperation } = operation.data;
+      return this.agentOf(spaceId).then((agent) =>
+        new SpaceAgentClient(agent).operate(agentOperation),
+      );
     }
     if (type === 'file.preview') {
       const preview = filePreviewSchema.safeParse(data);

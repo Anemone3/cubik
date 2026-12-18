@@ -234,7 +234,7 @@ export class JoinService {
    */
   async requestRoot(
     path: string,
-    init: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown } = {},
+    init: { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown } = {},
   ): ReturnType<TailscaleService['requestJson']> {
     const link = this.rootLink.get();
 
@@ -513,7 +513,7 @@ export class JoinService {
 
   private async call(
     url: URL,
-    init?: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown },
+    init?: { method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown },
   ): ReturnType<TailscaleService['requestJson']> {
     try {
       return await this.tailscaleService.requestJson(url, init);

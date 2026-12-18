@@ -26,6 +26,10 @@ import {
   type FilePull,
 } from '../files/file-content.service';
 import { FilesException, FilesService } from '../files/files.service';
+import type {
+  FileAgentOperation,
+  FileAgentResult,
+} from '../deliveries/space-agent.client';
 import {
   FilePreviewService,
   type PreviewRequest,
@@ -261,6 +265,33 @@ export class ControlHub
         error instanceof ControlError ? error.code : 'preview_failed',
         'retry',
       );
+    }
+  }
+
+  async operate(
+    deviceId: string,
+    operation: FileAgentOperation & { spaceId: string },
+  ): Promise<FileAgentResult> {
+    const session = this.sessions.get(deviceId);
+    if (!session || !this.isConnected(deviceId)) {
+      throw new ControlError('owner_offline');
+    }
+    try {
+      const answer = await session.peer.request('file.operation', operation);
+      if (
+        !answer ||
+        typeof answer !== 'object' ||
+        typeof (answer as FileAgentResult).path !== 'string' ||
+        !Number.isSafeInteger((answer as FileAgentResult).sizeBytes) ||
+        !Number.isSafeInteger((answer as FileAgentResult).modifiedAt)
+      ) {
+        throw new ControlError('owner_answer_invalid');
+      }
+      return answer as FileAgentResult;
+    } catch (error) {
+      const code =
+        error instanceof ControlError ? error.code : 'operation_failed';
+      throw new ControlError(code === 'type_unknown' ? 'owner_outdated' : code);
     }
   }
 

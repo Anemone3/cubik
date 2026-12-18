@@ -1,6 +1,6 @@
-import { apiUrl, getJson } from '@/shared/lib/http'
+import { apiUrl, deleteResource, getJson, patchJson, postJson } from '@/shared/lib/http'
 
-import type { FileEntry, Storage } from './files.models'
+import type { FileEntry, Storage, TrashEntry } from './files.models'
 
 interface FilePage {
   items: FileEntry[]
@@ -33,4 +33,24 @@ export function filePreviewUrl(id: string, variant: 'thumb' | 'medium', version:
   return apiUrl(
     `/files/${encodeURIComponent(id)}/preview?variant=${variant}&v=${encodeURIComponent(version)}`,
   )
+}
+
+export function renameFile(id: string, name: string): Promise<FileEntry> {
+  return patchJson<FileEntry>(`/files/${encodeURIComponent(id)}`, { name })
+}
+
+export function moveFile(id: string, folder: string): Promise<FileEntry> {
+  return patchJson<FileEntry>(`/files/${encodeURIComponent(id)}`, { folder })
+}
+
+export function trashFile(id: string): Promise<void> {
+  return deleteResource(`/files/${encodeURIComponent(id)}`)
+}
+
+export function listTrash(): Promise<TrashEntry[]> {
+  return getJson<TrashEntry[]>('/files/trash')
+}
+
+export function restoreFile(id: string): Promise<FileEntry> {
+  return postJson<FileEntry>(`/files/trash/${encodeURIComponent(id)}/restore`, {})
 }

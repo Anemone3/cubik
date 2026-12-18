@@ -2,6 +2,10 @@ import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 import type { IncomingFiles } from './incoming';
+import {
+  FileOperationError,
+  type SpaceFileOperations,
+} from './file-operations';
 import type { IndexedFile } from '../modules/control/control.protocol';
 import { routeIncoming } from './incoming-routes';
 import { RangeReadError, type RangeRead } from './range';
@@ -31,6 +35,7 @@ export interface AgentOptions {
     size: number,
     modifiedAt: number,
   ) => Promise<GeneratedPreview>;
+  fileOperations?: SpaceFileOperations;
 }
 
 /**
@@ -62,6 +67,7 @@ export function createAgentHandler({
   readIndex,
   readRange,
   generatePreview,
+  fileOperations,
 }: AgentOptions): (request: IncomingMessage, response: ServerResponse) => void {
   return (request, response) => {
     const send = (status: number, body: unknown) => {
@@ -78,6 +84,60 @@ export function createAgentHandler({
     }
     if (!isAuthorized(token, request.headers.authorization)) {
       return send(401, { code: 'unauthorized', error: 'unauthorized' });
+    }
+    if (
+      request.method === 'POST' &&
+      request.url === '/files/operate' &&
+      fileOperations
+    ) {
+      return void readJsonBody(request)
+        .then(
+          async (input) => {
+            const action = input.action;
+            if (action === 'move') {
+              return fileOperations.move(
+                typeof input.path === 'string' ? input.path : '',
+                typeof input.folder === 'string' ? input.folder : '',
+                typeof input.name === 'string' ? input.name : '',
+              );
+            }
+            if (action === 'trash') {
+              return fileOperations.trash(
+                typeof input.path === 'string' ? input.path : '',
+                typeof input.key === 'string' ? input.key : '',
+                Number(input.deletedAt),
+              );
+            }
+            if (action === 'restore') {
+              return fileOperations.restore(
+                typeof input.key === 'string' ? input.key : '',
+              );
+            }
+            throw new FileOperationError('operation_invalid');
+          },
+          () => Promise.reject(new FileOperationError('operation_invalid')),
+        )
+        .then(
+          (result) => send(200, result),
+          (error: unknown) => {
+            const code =
+              error instanceof FileOperationError
+                ? error.code
+                : 'operation_failed';
+            send(
+              code === 'file_not_found' || code === 'trash_not_found'
+                ? 404
+                : code === 'name_taken' ||
+                    code === 'trash_conflict' ||
+                    code === 'file_changed'
+                  ? 409
+                  : code === 'move_unsupported'
+                    ? 501
+                    : 400,
+              { code, error: 'refused' },
+            );
+          },
+        );
     }
     // Files the Root delivers into this Space. See space/incoming.ts.
     if (routeIncoming(request, response, incoming)) return;
@@ -187,4 +247,19 @@ export function createAgentHandler({
 
     return send(404, { code: 'not_found', error: 'not_found' });
   };
+}
+
+async function readJsonBody(
+  request: IncomingMessage,
+): Promise<Record<string, unknown>> {
+  let text = '';
+  for await (const chunk of request) {
+    text += String(chunk);
+    if (text.length > 16_384) throw new Error('body_too_large');
+  }
+  const value: unknown = JSON.parse(text);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('body_invalid');
+  }
+  return value as Record<string, unknown>;
 }

@@ -13,7 +13,12 @@ import FileCheckbox from './FileCheckbox.vue'
 
 /** The files as rows. Filtering and ordering belong to whoever hands them over. */
 const props = defineProps<{ files: FileEntry[]; storages: Storage[] }>()
-const emit = defineEmits<{ view: [file: FileEntry] }>()
+const emit = defineEmits<{
+  view: [file: FileEntry]
+  rename: [file: FileEntry]
+  move: [file: FileEntry]
+  trash: [file: FileEntry]
+}>()
 
 function canView(file: FileEntry): boolean {
   const extension = file.extension ?? ''
@@ -141,6 +146,13 @@ function toggle(id: string, checked: boolean): void {
                 label="Ver"
                 icon="search"
                 @click="emit('view', file)"
+              />
+              <FileActionButton label="Renombrar" icon="ellipsis" @click="emit('rename', file)" />
+              <FileActionButton label="Mover" icon="folder" @click="emit('move', file)" />
+              <FileActionButton
+                label="Enviar a la papelera"
+                icon="trash"
+                @click="emit('trash', file)"
               />
               <a
                 :href="fileContentUrl(file.id)"

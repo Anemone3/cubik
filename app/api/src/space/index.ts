@@ -5,7 +5,6 @@ import {
   isIndexPath,
   type IndexedFile,
 } from '../modules/control/control.protocol';
-import { INCOMING_FOLDER } from './incoming';
 
 interface ScanEntry {
   name: string;
@@ -39,7 +38,7 @@ export async function scanSpace(
     const entries = await io.readdir(folder).catch(() => [] as ScanEntry[]);
 
     for (const entry of entries) {
-      if (entry.name === INCOMING_FOLDER || entry.isSymbolicLink()) continue;
+      if (entry.name.startsWith('.cubik-') || entry.isSymbolicLink()) continue;
 
       const absolute = join(folder, entry.name);
       const path = relative ? posix.join(relative, entry.name) : entry.name;

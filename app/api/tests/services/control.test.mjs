@@ -57,6 +57,10 @@ const IncomingFiles = await load('space/incoming.js', 'IncomingFiles');
 const INCOMING_FOLDER = await load('space/incoming.js', 'INCOMING_FOLDER');
 const createAgentHandler = await load('space/agent.js', 'createAgentHandler');
 const scanSpace = await load('space/index.js', 'scanSpace');
+const SpaceFileOperations = await load(
+  'space/file-operations.js',
+  'SpaceFileOperations',
+);
 
 const OWNER_ID = 'owner-1';
 const MEMBER_ID = '6f1d2c1e-1b7a-4c47-9d0e-6a1f4f7c2b10';
@@ -97,6 +101,7 @@ async function createAgent(base, name) {
       incoming,
       readUsage: async () => ({ entries: 0, totalBytes: 1, availableBytes: 1 }),
       readIndex: () => scanSpace(folder),
+      fileOperations: new SpaceFileOperations(folder),
     }),
   );
 
@@ -138,7 +143,8 @@ const spaceOf = (id, name, limits = {}) => ({
  * whose control client reaches the Root the way Tailscale's tunnel would.
  */
 async function createCubicle({ heartbeatMs = 30_000 } = {}) {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'cubik-control-')));
+  const scratch = process.env.KIROCREW_SCRATCH ?? tmpdir();
+  const base = realpathSync(mkdtempSync(join(scratch, 'cubik-control-')));
   const storageRoot = join(base, 'storage');
   const dataDir = join(base, 'data');
   const memberDataDir = join(base, 'member-data');
@@ -1819,7 +1825,10 @@ test('Crear un espacio anuncia hello al Root sin esperar spacesCheckMs', async (
       () => cubicle.memberSpaces.find(added.id).length === 1,
       'the immediate Space hello',
     );
-    assert.equal(cubicle.memberSpaces.find(added.id)[0].space.name, 'Documentos');
+    assert.equal(
+      cubicle.memberSpaces.find(added.id)[0].space.name,
+      'Documentos',
+    );
   } finally {
     await cubicle.stop();
   }
@@ -1851,7 +1860,6 @@ test('Un espacio recién creado llega como listo sin esperar spacesCheckMs', asy
     await cubicle.stop();
   }
 });
-
 
 test('Reintentar una entrega fallida la entrega y deja una sola copia', async () => {
   const cubicle = await createCubicle();
@@ -2021,7 +2029,6 @@ test('Un equipo ajeno no ve ni cambia entregas de otros', async () => {
   }
 });
 
-
 test('Descartar un pending real con cero intentos termina el trabajo', async () => {
   const cubicle = await createCubicle();
   try {
@@ -2125,7 +2132,10 @@ test('Un file.stored tardío tras descartar no entrega ni indexa', async () => {
       { via: 'local' },
       { spaceId: ROOT_SPACE, page: 1, pageSize: 100 },
     );
-    assert.equal(indexed.items.some((item) => item.name === 'tardio.bin'), false);
+    assert.equal(
+      indexed.items.some((item) => item.name === 'tardio.bin'),
+      false,
+    );
   } finally {
     await cubicle.stop();
   }
@@ -2154,7 +2164,6 @@ test('Un dispositivo revocado recibe 403 al actuar sobre una entrega', async () 
   }
 });
 
-
 test('El planificador no toma un trabajo cuyo envío está cancelado', async () => {
   const cubicle = await createCubicle();
   try {
@@ -2173,6 +2182,125 @@ test('El planificador no toma un trabajo cuyo envío está cancelado', async () 
       null,
     );
     assert.equal(cubicle.job(transferId).attempt_count, 0);
+  } finally {
+    await cubicle.stop();
+  }
+});
+
+test('Un espacio miembro ejecuta movimientos y papelera por el canal de control', async () => {
+  const cubicle = await createCubicle();
+  try {
+    writeFileSync(join(cubicle.memberAgent.folder, 'Remoto.txt'), 'remoto');
+    const member = cubicle.startMember();
+    await waitFor(() => cubicle.hub.isConnected(MEMBER_ID), 'the member hello');
+    await waitFor(
+      async () =>
+        (
+          await cubicle.files.list(
+            { via: 'local' },
+            { spaceId: MEMBER_SPACE, page: 1, pageSize: 100 },
+          )
+        ).total === 1,
+      'the member index',
+    );
+
+    const original = (
+      await cubicle.files.list(
+        { via: 'local' },
+        { spaceId: MEMBER_SPACE, page: 1, pageSize: 100 },
+      )
+    ).items[0];
+    const moved = await cubicle.files.moveFile(
+      original.id,
+      { folder: 'Carpeta' },
+      { via: 'local' },
+    );
+    assert.ok(moved.id.includes(':'));
+    assert.equal(
+      readFileSync(
+        join(cubicle.memberAgent.folder, 'Carpeta', 'Remoto.txt'),
+        'utf8',
+      ),
+      'remoto',
+    );
+
+    await cubicle.files.trashFile(moved.id, { via: 'local' }, 10_000);
+    assert.equal(
+      (
+        await cubicle.files.list(
+          { via: 'local' },
+          { spaceId: MEMBER_SPACE, page: 1, pageSize: 100 },
+        )
+      ).total,
+      0,
+    );
+    const trash = await cubicle.files.listTrash({ via: 'local' });
+    assert.equal(trash.length, 1);
+    assert.match(trash[0].id, /^trash:[a-f0-9]{64}$/);
+
+    const restored = await cubicle.files.restoreFile(trash[0].id, {
+      via: 'local',
+    });
+    assert.ok(restored.id.includes(':'));
+    assert.equal(restored.folder, 'Carpeta');
+    assert.equal(
+      readFileSync(
+        join(cubicle.memberAgent.folder, 'Carpeta', 'Remoto.txt'),
+        'utf8',
+      ),
+      'remoto',
+    );
+    await member.idle();
+  } finally {
+    await cubicle.stop();
+  }
+});
+
+test('Un dueño con código anterior responde owner_outdated', async () => {
+  const cubicle = await createCubicle();
+  try {
+    const remote = await openRaw(cubicle);
+    const helloId = remote.send('hello', hello([announced()]));
+    assert.equal((await remote.answer(helloId)).type, 'ack');
+    await cubicle.files.applyDelta(MEMBER_ID, {
+      spaceId: MEMBER_SPACE,
+      epoch: randomUUID(),
+      cursor: 1,
+      full: true,
+      changes: [
+        {
+          kind: 'upsert',
+          file: { path: 'Antiguo.txt', sizeBytes: 4, modifiedAt: 1 },
+        },
+      ],
+    });
+    const file = (
+      await cubicle.files.list(
+        { via: 'local' },
+        { spaceId: MEMBER_SPACE, page: 1, pageSize: 100 },
+      )
+    ).items[0];
+    const moving = cubicle.files.moveFile(
+      file.id,
+      { name: 'Nuevo.txt' },
+      { via: 'local' },
+    );
+    await waitFor(
+      () =>
+        remote.received.some((message) => message.type === 'file.operation'),
+      'the file operation',
+    );
+    const operation = remote.received.find(
+      (message) => message.type === 'file.operation',
+    );
+    remote.socket.send(
+      JSON.stringify({
+        type: 'ack',
+        id: operation.id,
+        error: { code: 'type_unknown', message: 'refused' },
+      }),
+    );
+    await assert.rejects(moving, (error) => error.code === 'owner_outdated');
   } finally {
     await cubicle.stop();
   }

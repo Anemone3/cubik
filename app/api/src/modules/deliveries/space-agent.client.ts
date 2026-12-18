@@ -26,6 +26,18 @@ export interface IncomingOffer {
 export type IncomingStatus =
   { state: 'stored'; path: string } | { state: 'partial'; offset: number };
 
+export type FileAgentOperation =
+  | { action: 'move'; path: string; folder: string; name: string }
+  | { action: 'trash'; path: string; key: string; deletedAt: number }
+  | { action: 'restore'; key: string };
+
+export interface FileAgentResult {
+  path: string;
+  sizeBytes: number;
+  modifiedAt: number;
+  deletedAt?: number;
+}
+
 /** The Space's side of a delivery, whatever stands behind it. */
 export interface IncomingTarget {
   status(id: string, offer: IncomingOffer): Promise<IncomingStatus>;
@@ -136,6 +148,28 @@ export class SpaceAgentClient implements IncomingTarget {
 
   async discard(id: string): Promise<void> {
     await this.call('DELETE', `/incoming/${id}`);
+  }
+
+  async operate(operation: FileAgentOperation): Promise<FileAgentResult> {
+    const body = await this.call('POST', '/files/operate', {
+      headers: { 'content-type': 'application/json' },
+      json: operation,
+    });
+    if (
+      typeof body.path !== 'string' ||
+      !Number.isSafeInteger(body.sizeBytes) ||
+      !Number.isSafeInteger(body.modifiedAt)
+    ) {
+      throw new DeliveryError('space_answer_invalid', 'retry');
+    }
+    return {
+      path: body.path,
+      sizeBytes: body.sizeBytes as number,
+      modifiedAt: body.modifiedAt as number,
+      ...(Number.isSafeInteger(body.deletedAt)
+        ? { deletedAt: body.deletedAt as number }
+        : {}),
+    };
   }
 
   async readRange(input: {

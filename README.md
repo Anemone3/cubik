@@ -517,7 +517,7 @@ Límites de esta fase:
 
 El Root mantiene el catálogo de todos los archivos del cubículo. La carpeta de
 un Space solo la ve su agente: el agente la recorre sin seguir enlaces
-simbólicos y omite `.cubik-incoming`; ningún otro proceso monta esa carpeta.
+simbólicos y omite las carpetas `.cubik-*`; ningún otro proceso monta esa carpeta.
 
 | Endpoint | Responsabilidad |
 | --- | --- |
@@ -587,6 +587,105 @@ Límites de esta fase:
   reserva y el índice cuentan esos bytes dos veces durante ese breve intervalo.
   Es conservador: puede rechazar momentáneamente una subida, nunca admitirla
   por encima de la cuota.
+
+## Operaciones sobre archivos
+
+El Root coordina los cambios y el agente del Space, que es el único proceso que
+ve su carpeta, los ejecuta. El índice cambia después del acuse en la misma
+petición; no espera al siguiente recorrido.
+
+| Endpoint | Responsabilidad |
+| --- | --- |
+| `PATCH /files/:id` | Renombra con `{ "name": "..." }` o mueve dentro del mismo Space con `{ "folder": "..." }`. La carpeta se crea si falta |
+| `DELETE /files/:id` | Envía un archivo a `.cubik-trash` dentro de su Space; no borra sus bytes |
+| `GET /files/trash` | Lista la papelera desde el índice del Root, incluso con el equipo dueño apagado |
+| `POST /files/trash/:id/restore` | Restaura en la ruta original; si está ocupada usa `Nombre (2).ext` hasta `(100)` |
+
+- Solo se operan archivos. Se rechazan rutas absolutas, `..`, separadores
+  invertidos, controles, nombres inválidos y cualquier segmento `.cubik-*`.
+  Cada carpeta intermedia se comprueba y un enlace simbólico recibe
+  `path_symlink`; una carpeta como objetivo recibe `target_not_file`.
+- Mover, renombrar, enviar a la papelera y restaurar comparten una sola
+  rutina y una cola por Space: nunca hay dos operaciones a la vez sobre la
+  misma carpeta. Dos reglas valen en todas:
+  - **Nada se escribe encima.** Un nombre solo se crea con una llamada que
+    falla si ya existe (`link`, `symlink`, `mkdir`). Un nombre ocupado
+    responde `name_taken`.
+  - **Ningún nombre visible se quita donde está.** Primero se aparta, en un
+    solo paso, a `.cubik-staging/<id>/`, una carpeta que solo usa esa
+    operación. Lo apartado se mira ahí: se suelta únicamente si es el archivo
+    esperado y este conserva otro nombre. Si no, vuelve a su sitio.
+  - **Soltar un nombre no puede dejar un contenido sin ninguno.** Mirar cuántos
+    nombres tiene un archivo y soltar uno son dos pasos, y entre ellos el otro
+    nombre puede desaparecer. Por eso el archivo se mantiene abierto mientras
+    se suelta: si resultó ser su último nombre, su contenido se escribe de
+    nuevo en su ruta, en un archivo nuevo.
+- El orden es: se crea el nombre nuevo, se aparta el viejo, se comprueba y se
+  suelta. El archivo nunca queda sin nombre.
+- Si otra aplicación guarda el archivo en ese instante, Cubik conserva el que
+  movió bajo el nombre nuevo, devuelve el otro a su ruta (o a un nombre
+  numerado) y responde `file_changed`: sobreviven los dos contenidos. Si el
+  archivo desaparece de su ruta a medio camino, el nombre nuevo es la última
+  copia y se conserva. Si es el nombre nuevo el que desaparece, el archivo
+  vuelve a su ruta.
+- `origin.json` anota de dónde y hacia dónde iba el archivo, se fuerza a disco
+  antes de apartar nada y se conserva mientras haya algo apartado. Al arrancar,
+  el agente devuelve lo que una operación interrumpida dejó: a su ruta, creando
+  la carpeta si ya no está, o a `recuperado-<id>` en la raíz del Space si no
+  queda nota. Una operación detenida entre los dos nombres se deshace. La
+  recuperación nunca impide que el Space arranque.
+- `.cubik-trash`, `.cubik-staging`, sus entradas, archivos y metadatos se
+  comprueban con `lstat`; los JSON se abren con `O_NOFOLLOW`. No hay borrado
+  recursivo: la limpieza quita solo las notas que escribió Cubik y usa
+  `rmdir`, así que un archivo ajeno añadido a una entrada se conserva.
+- Cada elemento de `.cubik-trash` conserva el archivo y metadatos con su ruta
+  original y fecha. La carpeta queda fuera del índice. Un archivo en la
+  papelera no se lista ni se sirve, pierde bloques y vistas previas del Root y
+  sigue contando para la cuota del Space. El id de una entrada es
+  `trash:<64 hex>` y su parte aleatoria se genera de nuevo en cada envío, por
+  lo que dos archivos con el mismo nombre pueden coexistir en la papelera.
+- En el índice, un archivo visible usa el id `equipo:Space:ruta`. Mover o
+  restaurar cambia atómicamente la fila y todas sus versiones a la ruta nueva;
+  enviar a la papelera libera el id de ruta. Una desaparición detectada por el
+  escaneo queda como tombstone `gone:<uuid>` y no aparece en `GET /files/trash`.
+  Si un tombstone o una fila viva atrasada ocupa el id al restaurar, primero se
+  marca como desaparecida y se aparta con otro id `gone:`.
+- En un Space de otra computadora, el Root envía `file.operation` por el canal
+  de control. Un dueño apagado responde `owner_offline` (503) sin cambiar el
+  índice; uno anterior a este mensaje responde `owner_outdated`.
+- Las cuatro rutas aceptan el propio Root o cualquier dispositivo registrado
+  del cubículo, igual que la lectura y la subida a cualquier Space. Es un límite
+  deliberado mientras no hay login, usuarios ni permisos por Space; registrar
+  un equipo le da esa capacidad. En un miembro, solo una llamada local se
+  releva a su Root. Cada cambio publica `files.changed`.
+
+Límites de esta fase:
+
+- Un `index.delta` preparado antes de mover puede hacer que el Root muestre por
+  un momento la ruta anterior. El siguiente escaneo completo converge al disco:
+  queda una sola fila en la ruta real, sin resucitar ni perder el archivo. Si el
+  agente terminó pero se perdió el acuse, el Root no sabe que era un movimiento:
+  el escaneo lo recupera con un id nuevo y se pierde la continuidad de caché e
+  historial del id anterior.
+- No hay vaciado, purga ni retención automática. Tampoco se operan carpetas ni
+  se mueven archivos entre Spaces.
+- Node no permite operar relativo a una carpeta ya abierta. Cada carpeta
+  intermedia se comprueba con `lstat`, pero otro proceso aún puede cambiarla
+  por un enlace justo después. La carrera queda confinada al contenedor del
+  Space, que solo monta esa carpeta: fuera de ella hay otro sistema de
+  archivos, donde un enlace duro falla.
+- Durante el instante en que un nombre está apartado, un programa que lo
+  busque no lo encuentra.
+- Si no se puede apartar el nombre viejo ni deshacer el nuevo (por ejemplo,
+  una carpeta montada desde otro disco dentro del Space), el archivo queda con
+  los dos nombres y la operación responde con error.
+- Una carpeta que toma el nombre de un archivo en ese instante se devuelve
+  sobre una carpeta vacía creada en ese mismo momento, nunca sobre una ajena.
+- Escribir de nuevo un contenido que se quedó sin nombre necesita poder leer
+  el archivo y que haya sitio en el disco. Si en ese mismo instante falta
+  alguna de las dos cosas, ese contenido no se puede devolver.
+- Los sistemas de archivos sin enlaces duros no pueden mover archivos desde
+  Cubik por ahora; el archivo queda intacto en su ruta original.
 
 ## Lectura de archivos y caché de bloques
 

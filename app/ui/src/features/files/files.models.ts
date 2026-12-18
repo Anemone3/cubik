@@ -137,3 +137,12 @@ export function sortFiles(files: FileEntry[], sort: FileSort): FileEntry[] {
 
   return [...files].sort(compare[sort])
 }
+
+export interface TrashEntry {
+  id: string
+  storageId: string
+  folder: string
+  name: string
+  sizeBytes: number
+  deletedAt: number
+}
