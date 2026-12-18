@@ -67,6 +67,18 @@ export async function startUpload(task: UploadTask, storage: Storage): Promise<v
     chunkSize: 8 * 1024 * 1024,
     retryDelays: [0, 1_000, 3_000, 5_000],
     removeFingerprintOnSuccess: true,
+    // What is remembered is one file on its way to one Space. Without the
+    // Space in it, an upload that failed and is tried again towards another
+    // Space would go on into the first one.
+    fingerprint: async () =>
+      [
+        'cubik',
+        storage.spaceId,
+        task.file.name,
+        task.file.type,
+        task.file.size,
+        task.file.lastModified,
+      ].join('-'),
     metadata: {
       filename: task.file.name,
       spaceId: storage.spaceId,
