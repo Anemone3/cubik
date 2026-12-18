@@ -982,3 +982,81 @@ test('Un HEAD que llega mientras el archivo pasa al buzón espera a que termine'
     await root.stop();
   }
 });
+
+
+test('DELETE de una subida completa responde upload_completed y conserva su entrega', async () => {
+  const root = await createRoot();
+  const file = randomBytes(1700);
+
+  try {
+    const { url } = await root.create(file.length, {
+      filename: 'completa.bin',
+    });
+    assert.equal((await root.patch(url, 0, file)).status, 204);
+
+    const deleted = await fetch(url, { method: 'DELETE', headers: TUS });
+
+    assert.equal(deleted.status, 409);
+    assert.equal((await deleted.json()).code, 'upload_completed');
+    assert.equal(root.one('select count(*) as total from transfers').total, 1);
+    assert.equal(root.one('select count(*) as total from jobs').total, 1);
+    assert.equal(root.files('mailbox').length, 1);
+    assert.equal(root.one('select canceled_at from transfers').canceled_at, null);
+  } finally {
+    await root.stop();
+  }
+});
+
+test('Un DELETE que llega mientras el archivo pasa al buzón no cancela lo que llegó', async () => {
+  const root = await createRoot();
+  const file = randomBytes(90_000);
+  const staging = Promise.withResolvers();
+  const asked = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const stage = root.uploads.stage.bind(root.uploads);
+  const handle = root.uploads.handle.bind(root.uploads);
+
+  // The last piece is in and the file has not reached the mailbox yet.
+  root.uploads.stage = async (upload) => {
+    staging.resolve();
+    await release.promise;
+
+    return stage(upload);
+  };
+  root.uploads.handle = (request, response, caller) => {
+    const handled = handle(request, response, caller);
+
+    if (request.method === 'DELETE') asked.resolve();
+
+    return handled;
+  };
+
+  try {
+    const { url } = await root.create(file.length, {
+      filename: 'casi-cancelada.bin',
+    });
+    const last = root.patch(url, 0, file);
+
+    await staging.promise;
+
+    const giveUp = fetch(url, { method: 'DELETE', headers: TUS });
+
+    await asked.promise;
+    release.resolve();
+
+    const answer = await giveUp;
+
+    assert.equal(answer.status, 409);
+    assert.equal((await answer.json()).code, 'upload_completed');
+    assert.equal((await last).status, 204);
+    assert.equal(
+      root.one('select count(*) as total from transfers where canceled_at is null')
+        .total,
+      1,
+    );
+    assert.equal(root.files('mailbox').length, 1);
+  } finally {
+    release.resolve();
+    await root.stop();
+  }
+});

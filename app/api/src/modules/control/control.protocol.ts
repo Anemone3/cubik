@@ -65,6 +65,12 @@ export const fileStoredSchema = z.object({
   path: z.string().min(1).max(1024),
 });
 
+/** Root → PC: remove bytes left by a delivery the sender discarded. */
+export const deliveryDiscardSchema = z.object({
+  transferId: z.uuid(),
+  spaceId: z.string().regex(/^[a-f0-9]{12}$/),
+});
+
 /** PC → Root: it did not work this time, and how to go on. */
 export const fileFailedSchema = z.object({
   transferId: z.uuid(),

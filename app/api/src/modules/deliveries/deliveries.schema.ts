@@ -86,6 +86,10 @@ export type DeliveryProblem =
   | 'device_not_registered'
   | 'transfer_not_found'
   | 'transfer_not_pending'
+  | 'delivery_not_failed'
+  | 'delivery_in_progress'
+  | 'delivery_already_delivered'
+  | 'delivery_already_discarded'
   | 'range_invalid'
   | 'mailbox_missing';
 
@@ -94,8 +98,12 @@ const STATUS_BY_PROBLEM: Record<DeliveryProblem, number> = {
   device_not_registered: 403,
   transfer_not_found: 404,
   transfer_not_pending: 410,
+  delivery_not_failed: 409,
+  delivery_in_progress: 409,
+  delivery_already_delivered: 409,
+  delivery_already_discarded: 409,
   range_invalid: 416,
-  mailbox_missing: 500,
+  mailbox_missing: 409,
 };
 
 /** The UI words the failure from `code`; `message` is for whoever debugs it. */
@@ -116,6 +124,9 @@ export interface DeliverySummary {
   name: string;
   sizeBytes: number | null;
   spaceId: string;
+  spaceName: string;
+  destinationDeviceName: string;
+  destinationConnected: boolean;
   /** `null` when it is one of the Root's own Spaces. */
   destinationDeviceId: string | null;
   state: DeliveryState;

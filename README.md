@@ -242,7 +242,7 @@ cambia algo sigue siendo una llamada HTTP. Llegan dos clases de evento, en JSON:
 | --- | --- |
 | `system.status` | Estado de conexión de Tailscale: `data.tailscale` y `data.tailnetHttps` |
 | `root.link` | Solo en un miembro: el vínculo con su Root, igual que `GET /setup/link` |
-| `system.changed`, `setup.changed`, `spaces.changed`, `root-spaces.changed`, `devices.changed`, `files.changed` | Nada. Avisa de que eso cambió; quien lo muestra lo vuelve a leer por HTTP |
+| `system.changed`, `setup.changed`, `spaces.changed`, `root-spaces.changed`, `devices.changed`, `files.changed`, `deliveries.changed` | Nada. Avisa de que eso cambió; quien lo muestra lo vuelve a leer por HTTP |
 
 Los estados viajan con su valor y se envían al conectar y cada vez que cambian.
 Los avisos no llevan datos a propósito: el dato se lee por REST, que es la única
@@ -351,6 +351,12 @@ Límites del panel:
 - No elige solo el espacio con más sitio y no pausa. Si se cierra la pestaña
   hay que volver a elegir el archivo; hacia el mismo espacio sigue desde donde
   quedó.
+- **Tiempo tras nginx.** Los 600 s configurados para permitir el hash de una
+  subida grande se aplican por ahora a toda la API que pasa por nginx, no solo
+  a `/uploads`.
+- **Cancelar al terminar.** Si el archivo ya llegó entero al buzón, cancelar
+  responde `upload_completed`: la subida se muestra completa y el archivo se
+  descarta desde «Entregas».
 - **Archivos muy grandes a través de un miembro.** Al llegar el último byte el
   Root todavía calcula el SHA-256 del archivo entero antes de responder. El
   relevo y nginx esperan hasta 10 minutos después de enviar el cuerpo; si la
@@ -366,7 +372,9 @@ buzón hasta que se puede entregar, y la entrega se reanuda si se corta.
 
 | Endpoint | Responsabilidad |
 | --- | --- |
-| `GET /deliveries` | Solo desde el propio equipo (por la red privada, `local_only`, 403): los últimos 100 archivos que pasaron por el buzón, con su estado (`pending`, `delivering`, `delivered`, `failed`), intentos, próximo intento y último error (`code`) |
+| `GET /deliveries` | Los últimos 100 archivos que pasaron por el buzón, con nombre de espacio y equipo destino, conexión, estado (`pending`, `delivering`, `delivered`, `failed`), intentos, próximo intento y último error (`code`) |
+| `POST /deliveries/:transferId/retry` | Vuelve a poner en cola una entrega `failed`, desde cero y de inmediato. Si ya no está su archivo en el buzón responde `mailbox_missing` |
+| `DELETE /deliveries/:transferId` | Descarta una entrega `pending` o `failed`, libera su reserva y borra el buzón. Pide al destino conectado que borre su parcial. `delivery_in_progress` si se está entregando |
 | `GET /deliveries/:transferId/content` | El archivo del buzón, solo para la computadora a la que va (si no, `transfer_not_found`, 404; por la red privada sin ser del cubículo o desde el propio equipo, `device_not_registered`, 403). Acepta `Range: bytes=<inicio>-`, responde 206 y `X-Cubik-Sha256`. `range_invalid` (416) y, ya entregado, `transfer_not_pending` (410) |
 | `WS /control` | El canal de control que abre cada computadora miembro. Ver abajo |
 
@@ -479,9 +487,18 @@ Límites de esta fase:
 - La copia del buzón se borra al entregarse. No pasa a la caché de bloques: un
   archivo recién entregado se vuelve a traer de su computadora la primera vez
   que alguien lo lee.
-- Un trabajo `failed` no se puede reintentar ni descartar todavía: el archivo
-  queda en el buzón. `GET /deliveries` lo muestra, pero el dashboard no tiene
-  una pantalla de entregas.
+- **Descartar.** El Root borra el buzón y libera la reserva en la misma
+  transición. Si el destino está conectado y entiende `file.discard`, también
+  borra su parcial al momento. Si está apagado o ejecuta una versión anterior,
+  no se guarda una orden pendiente: el agente revisa cada hora y borra los
+  `.part` que nadie tocó en 7 días.
+- **Acuse tardío tras descartar.** Si el destino terminó de renombrar el archivo
+  antes de recibir el descarte, un `file.stored` tardío no revive ni indexa la
+  entrega. El archivo final queda en el espacio y lo recogerá su escaneo normal;
+  no se intenta borrarlo.
+- **Quién ve y actúa.** Desde el propio Root se ven y administran todas las entregas. Un equipo del cubículo identificado por Tailscale solo ve y cambia las que envió o las que van hacia él. En un miembro, su API releva `GET`, reintentar y descartar al Root, solo para llamadas locales.
+- **Avisos.** Crear, intentar, entregar, fallar, reintentar o descartar publica `deliveries.changed` en `/events`; la pantalla «Entregas» vuelve a leer la lista.
+- **Reintentos manuales.** Una entrega `failed` se puede reintentar mientras su archivo siga en el buzón, o descartar para liberar la reserva y borrarlo. Una entrega en curso no se puede descartar.
 - Un archivo que la computadora de destino ya borró de su `.cubik-incoming` al
   cumplir 7 días se vuelve a bajar entero.
 - El agente comprueba cada carpeta del camino justo antes de escribir, pero

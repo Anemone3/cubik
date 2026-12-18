@@ -1851,3 +1851,329 @@ test('Un espacio recién creado llega como listo sin esperar spacesCheckMs', asy
     await cubicle.stop();
   }
 });
+
+
+test('Reintentar una entrega fallida la entrega y deja una sola copia', async () => {
+  const cubicle = await createCubicle();
+  const file = randomBytes(20_000);
+
+  try {
+    const transferId = await cubicle.upload(file, {
+      spaceId: ROOT_SPACE,
+      filename: 'reintento.bin',
+    });
+    cubicle.run(
+      "update jobs set attempt_count = max_attempts, finished_at = ?, outcome = 'failed', last_error = 'incoming_failed' where transfer_id = ?",
+      Date.now(),
+      transferId,
+    );
+
+    await cubicle.deliveries.retry(transferId, { via: 'local' });
+    await cubicle.deliveries.idle();
+    await waitFor(() => cubicle.delivered(transferId), 'the retried delivery');
+
+    assert.deepEqual(cubicle.rootAgent.files(), ['reintento.bin']);
+    assert.deepEqual(cubicle.mailbox(), []);
+    assert.equal(cubicle.job(transferId).attempt_count, 1);
+  } finally {
+    await cubicle.stop();
+  }
+});
+
+test('Reintentar sin el archivo en el buzón no reactiva el trabajo', async () => {
+  const cubicle = await createCubicle();
+
+  try {
+    const transferId = await cubicle.upload(randomBytes(1000), {
+      spaceId: ROOT_SPACE,
+      filename: 'perdido.bin',
+    });
+    const key = cubicle.transfer(transferId).staging_object_key;
+    cubicle.run(
+      "update jobs set attempt_count = max_attempts, finished_at = ?, outcome = 'failed', last_error = 'mailbox_missing' where transfer_id = ?",
+      Date.now(),
+      transferId,
+    );
+    rmSync(join(cubicle.storageRoot, 'mailbox', key));
+
+    await assert.rejects(
+      cubicle.deliveries.retry(transferId, { via: 'local' }),
+      { code: 'mailbox_missing' },
+    );
+    assert.equal(cubicle.job(transferId).outcome, 'failed');
+  } finally {
+    await cubicle.stop();
+  }
+});
+
+test('Descartar libera la reserva, borra el buzón y no entrega después', async () => {
+  const cubicle = await createCubicle();
+  const file = randomBytes(4000);
+
+  try {
+    cubicle.rootSpaces.list = async () => [
+      spaceOf(ROOT_SPACE, 'Fotos', { maxBytes: file.length }),
+    ];
+    const transferId = await cubicle.upload(file, {
+      spaceId: ROOT_SPACE,
+      filename: 'descartado.bin',
+    });
+    cubicle.run(
+      "update jobs set attempt_count = max_attempts, finished_at = ?, outcome = 'failed', last_error = 'incoming_failed' where transfer_id = ?",
+      Date.now(),
+      transferId,
+    );
+    const createAnother = () =>
+      fetch(`${cubicle.apiUrl}/uploads`, {
+        method: 'POST',
+        headers: {
+          ...TUS,
+          'Upload-Length': String(file.length),
+          'Upload-Metadata': metadata({
+            spaceId: ROOT_SPACE,
+            filename: 'ahora-cabe.bin',
+          }),
+        },
+      });
+
+    assert.equal((await createAnother()).status, 507);
+    await cubicle.deliveries.discard(transferId, { via: 'local' });
+    assert.equal((await createAnother()).status, 201);
+    await cubicle.deliveries.tick();
+    await cubicle.deliveries.idle();
+
+    assert.deepEqual(cubicle.mailbox(), []);
+    assert.equal(cubicle.rootAgent.files().includes('descartado.bin'), false);
+    assert.ok(cubicle.transfer(transferId).canceled_at);
+    assert.ok(
+      cubicle.one(
+        'select released_at from storage_reservations where transfer_id = ?',
+        transferId,
+      ).released_at,
+    );
+  } finally {
+    await cubicle.stop();
+  }
+});
+
+test('Descartar una entrega en curso responde delivery_in_progress', async () => {
+  const cubicle = await createCubicle();
+
+  try {
+    const transferId = await cubicle.upload(randomBytes(2000), {
+      spaceId: ROOT_SPACE,
+      filename: 'ocupado.bin',
+    });
+    const now = Date.now();
+    cubicle.run(
+      "update jobs set attempt_count = 1, started_at = ?, lease_owner = 'test:attempt', lease_expires_at = ? where transfer_id = ?",
+      now,
+      now + 60_000,
+      transferId,
+    );
+
+    await assert.rejects(
+      cubicle.deliveries.discard(transferId, { via: 'local' }),
+      { code: 'delivery_in_progress' },
+    );
+    assert.equal(cubicle.transfer(transferId).canceled_at, null);
+  } finally {
+    await cubicle.stop();
+  }
+});
+
+test('Un equipo ajeno no ve ni cambia entregas de otros', async () => {
+  const cubicle = await createCubicle();
+  const strangerId = randomUUID();
+  const stranger = { via: 'tailnet', address: '100.64.0.88', login: null };
+
+  try {
+    cubicle.run(
+      "insert into devices (id, user_id, kind, name, created_at) values (?, ?, 'pc', 'Ajeno', ?)",
+      strangerId,
+      OWNER_ID,
+      Date.now(),
+    );
+    cubicle.run(
+      'insert into device_endpoints (device_id, network_id, address) values (?, 1, ?)',
+      strangerId,
+      stranger.address,
+    );
+    const transferId = await cubicle.upload(randomBytes(1000), {
+      spaceId: ROOT_SPACE,
+      filename: 'privado.bin',
+    });
+    cubicle.run(
+      "update jobs set attempt_count = max_attempts, finished_at = ?, outcome = 'failed', last_error = 'incoming_failed' where transfer_id = ?",
+      Date.now(),
+      transferId,
+    );
+
+    assert.deepEqual(cubicle.deliveries.list(stranger), []);
+    await assert.rejects(cubicle.deliveries.retry(transferId, stranger), {
+      code: 'transfer_not_found',
+    });
+    await assert.rejects(cubicle.deliveries.discard(transferId, stranger), {
+      code: 'transfer_not_found',
+    });
+  } finally {
+    await cubicle.stop();
+  }
+});
+
+
+test('Descartar un pending real con cero intentos termina el trabajo', async () => {
+  const cubicle = await createCubicle();
+  try {
+    const transferId = await cubicle.upload(randomBytes(1200), {
+      spaceId: ROOT_SPACE,
+      filename: 'pendiente.bin',
+    });
+
+    assert.equal(cubicle.job(transferId).attempt_count, 0);
+    await cubicle.deliveries.discard(transferId, { via: 'local' });
+
+    assert.equal(cubicle.job(transferId).outcome, 'discarded');
+    assert.ok(cubicle.job(transferId).finished_at);
+    assert.ok(cubicle.transfer(transferId).canceled_at);
+    assert.deepEqual(cubicle.mailbox(), []);
+  } finally {
+    await cubicle.stop();
+  }
+});
+
+test('Si lease llega antes del descarte solo la entrega gana', async () => {
+  const cubicle = await createCubicle();
+  try {
+    const transferId = await cubicle.upload(randomBytes(1300), {
+      spaceId: ROOT_SPACE,
+      filename: 'carrera-lease.bin',
+    });
+    cubicle.deliveries.beforeDiscardTransition = () => {
+      assert.ok(
+        cubicle.deliveries.lease(cubicle.job(transferId).id, Date.now()),
+      );
+    };
+
+    await assert.rejects(
+      cubicle.deliveries.discard(transferId, { via: 'local' }),
+      { code: 'delivery_in_progress' },
+    );
+    assert.equal(cubicle.transfer(transferId).canceled_at, null);
+    assert.notEqual(cubicle.job(transferId).lease_owner, null);
+  } finally {
+    await cubicle.stop();
+  }
+});
+
+test('Un retry que cruza con discard deja el trabajo descartado', async () => {
+  const cubicle = await createCubicle();
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+
+  try {
+    const transferId = await cubicle.upload(randomBytes(1400), {
+      spaceId: ROOT_SPACE,
+      filename: 'carrera-retry.bin',
+    });
+    cubicle.run(
+      "update jobs set attempt_count = max_attempts, finished_at = ?, outcome = 'failed', last_error = 'incoming_failed' where transfer_id = ?",
+      Date.now(),
+      transferId,
+    );
+    cubicle.deliveries.beforeRetryTransition = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+
+    const retrying = cubicle.deliveries.retry(transferId, { via: 'local' });
+    await entered.promise;
+    await cubicle.deliveries.discard(transferId, { via: 'local' });
+    release.resolve();
+
+    await assert.rejects(retrying, { code: 'delivery_not_failed' });
+    assert.equal(cubicle.job(transferId).outcome, 'discarded');
+    assert.ok(cubicle.transfer(transferId).canceled_at);
+  } finally {
+    release.resolve();
+    await cubicle.stop();
+  }
+});
+
+test('Un file.stored tardío tras descartar no entrega ni indexa', async () => {
+  const cubicle = await createCubicle();
+  const file = randomBytes(1500);
+
+  try {
+    const transferId = await cubicle.upload(file, {
+      spaceId: ROOT_SPACE,
+      filename: 'tardio.bin',
+    });
+    const destination = cubicle.transfer(transferId).destination_device_id;
+
+    await cubicle.deliveries.discard(transferId, { via: 'local' });
+    await cubicle.deliveries.complete(destination, {
+      transferId,
+      attempt: randomUUID(),
+      sha256: sha256(file),
+      path: 'tardio.bin',
+    });
+
+    assert.equal(cubicle.transfer(transferId).delivered_at, null);
+    assert.equal(cubicle.job(transferId).outcome, 'discarded');
+    const indexed = await cubicle.files.list(
+      { via: 'local' },
+      { spaceId: ROOT_SPACE, page: 1, pageSize: 100 },
+    );
+    assert.equal(indexed.items.some((item) => item.name === 'tardio.bin'), false);
+  } finally {
+    await cubicle.stop();
+  }
+});
+
+test('Un dispositivo revocado recibe 403 al actuar sobre una entrega', async () => {
+  const cubicle = await createCubicle();
+  try {
+    const transferId = await cubicle.upload(randomBytes(1600), {
+      spaceId: ROOT_SPACE,
+      filename: 'revocado.bin',
+    });
+    cubicle.run(
+      "update jobs set attempt_count = max_attempts, finished_at = ?, outcome = 'failed', last_error = 'incoming_failed' where transfer_id = ?",
+      Date.now(),
+      transferId,
+    );
+    cubicle.revoke(MEMBER_ID);
+
+    await assert.rejects(cubicle.deliveries.retry(transferId, cubicle.caller), {
+      code: 'device_not_registered',
+      status: 403,
+    });
+  } finally {
+    await cubicle.stop();
+  }
+});
+
+
+test('El planificador no toma un trabajo cuyo envío está cancelado', async () => {
+  const cubicle = await createCubicle();
+  try {
+    const transferId = await cubicle.upload(randomBytes(1250), {
+      spaceId: ROOT_SPACE,
+      filename: 'cancelado.bin',
+    });
+    cubicle.run(
+      'update transfers set canceled_at = ? where id = ?',
+      Date.now(),
+      transferId,
+    );
+
+    assert.equal(
+      cubicle.deliveries.lease(cubicle.job(transferId).id, Date.now()),
+      null,
+    );
+    assert.equal(cubicle.job(transferId).attempt_count, 0);
+  } finally {
+    await cubicle.stop();
+  }
+});

@@ -25,7 +25,9 @@ const storage = computed(
 const waiting = computed(() =>
   tasks.value.filter((task) => task.state === 'pending' || task.state === 'canceled'),
 )
-const hasActive = computed(() => tasks.value.some((task) => task.state === 'uploading'))
+const hasActive = computed(() =>
+  tasks.value.some((task) => task.state === 'uploading' || task.state === 'canceling'),
+)
 
 watch(
   readyStorages,
@@ -171,11 +173,13 @@ function retry(task: UploadTask): void {
                   ? 'En el buzón'
                   : task.state === 'failed'
                     ? 'Falló'
-                    : task.state === 'canceled'
-                      ? 'Cancelada'
-                      : task.state === 'uploading'
-                        ? `${task.progress} %`
-                        : 'Pendiente'
+                    : task.state === 'canceling'
+                      ? 'Cancelando…'
+                      : task.state === 'canceled'
+                        ? 'Cancelada'
+                        : task.state === 'uploading'
+                          ? `${task.progress} %`
+                          : 'Pendiente'
               }}
             </span>
           </div>
@@ -190,7 +194,10 @@ function retry(task: UploadTask): void {
           <p v-if="warningOf(task)" class="text-body-sm text-fg-muted">{{ warningOf(task) }}</p>
           <Alert v-if="task.error" :message="task.error" />
           <p v-if="task.state === 'completed'" class="text-body-sm text-fg-muted">
-            Cubik lo entregará al espacio. Aparecerá en la lista cuando termine la entrega.
+            Cubik lo entregará al espacio.
+            <RouterLink class="text-accent underline" :to="{ name: 'deliveries' }">
+              Ver la entrega
+            </RouterLink>
           </p>
 
           <div class="flex justify-end gap-2">

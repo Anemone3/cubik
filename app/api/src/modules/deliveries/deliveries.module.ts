@@ -7,7 +7,9 @@ import {
   type RuntimePaths,
 } from '../../config/initializer/initializer.paths';
 import { DatabaseModule } from '../../db/database.module';
+import { EventsModule } from '../events/events.module';
 import { NetworkModule } from '../network/network.module';
+import { SetupModule } from '../setup/setup.module';
 import { SpacesModule } from '../spaces/spaces.module';
 import { DeliveriesController } from './deliveries.controller';
 import { DeliveriesService } from './deliveries.service';
@@ -22,7 +24,13 @@ const memberSpacesProvider = {
 };
 
 @Module({
-  imports: [DatabaseModule, NetworkModule, SpacesModule],
+  imports: [
+    DatabaseModule,
+    EventsModule,
+    NetworkModule,
+    SetupModule,
+    SpacesModule,
+  ],
   controllers: [DeliveriesController],
   providers: [memberSpacesProvider, DeliveriesService],
   exports: [DeliveriesService, MemberSpacesStore],

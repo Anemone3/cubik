@@ -117,7 +117,15 @@ function createWatcher(world) {
     { getState: () => ({ role: world.role }) },
     { list: async () => world.spaces },
     { list: async () => world.devices },
-    { getLink: async () => world.link },
+    {
+      getLink: async () => world.link,
+      requestRoot: async (path) => ({
+        body:
+          path === '/deliveries/revision'
+            ? { revision: world.deliveryRevision ?? 1 }
+            : { revision: world.fileRevision ?? 1 },
+      }),
+    },
     {
       list: async () => {
         if (world.rootSpaces instanceof Error) throw world.rootSpaces;
@@ -220,4 +228,37 @@ test('El vigilante solo habla cuando algo cambia, y solo si alguien escucha', as
   assert.equal(looks, before, 'the watch ends with the last listener');
 
   watcher.onModuleDestroy();
+});
+
+
+test('Un miembro publica deliveries.changed al cambiar la revisión del Root', async () => {
+  let deliveryRevision = 1;
+  const events = new EventsService();
+  const watcher = new EventsWatcher(
+    events,
+    { getStatus: async () => ({}), getReadiness: async () => ({}) },
+    { getState: () => ({ role: 'member' }) },
+    { list: async () => [] },
+    { list: async () => [] },
+    {
+      getLink: async () => ({ reachable: true }),
+      requestRoot: async (path) => ({
+        body:
+          path === '/deliveries/revision'
+            ? { revision: deliveryRevision }
+            : { revision: 1 },
+      }),
+    },
+    { list: async () => [] },
+  );
+  const received = [];
+  const leave = events.subscribe((event) => received.push(event));
+
+  await watcher.lookAtTheRoot();
+  received.length = 0;
+  deliveryRevision = 2;
+  await watcher.lookAtTheRoot();
+
+  assert.deepEqual(received, [{ type: 'deliveries.changed' }]);
+  leave();
 });

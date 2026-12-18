@@ -2,6 +2,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  Optional,
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
@@ -34,8 +35,10 @@ import {
 } from '../../db/schema';
 import type { AnnouncedSpace } from '../deliveries/deliveries.schema';
 import { enqueueDelivery } from '../deliveries/delivery-jobs';
+import { DeliveriesService } from '../deliveries/deliveries.service';
 import { MemberSpacesStore } from '../deliveries/member-spaces.store';
 import { FilesService } from '../files/files.service';
+import { EventsService } from '../events/events.service';
 import { ROOT_DEVICE_KIND } from '../devices/devices.schema';
 import type { Caller } from '../network/caller.service';
 import { SetupService } from '../setup/setup.service';
@@ -145,6 +148,8 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
     /** The Spaces of the other computers. Without it, only the Root's own. */
     private readonly memberSpaces?: MemberSpacesStore,
     private readonly files?: FilesService,
+    @Optional() private readonly events?: EventsService,
+    @Optional() private readonly deliveries?: DeliveriesService,
   ) {
     this.uploadsDir = join(paths.storageRoot, 'uploads');
     this.mailboxDir = join(paths.storageRoot, 'mailbox');
@@ -222,8 +227,9 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
       // The last piece is in and the file is on its way to the mailbox. What
       // a HEAD asks is only known when that ends, so it waits for it: asked in
       // between, tus no longer finds the file and the sender would start the
-      // upload again.
-      if (id && request.method === 'HEAD') {
+      // upload again. Giving up waits too: it either finds the pieces still
+      // there or learns that the file made it.
+      if (id && (request.method === 'HEAD' || request.method === 'DELETE')) {
         await this.staging.get(id)?.catch(() => undefined);
       }
 
@@ -256,7 +262,7 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
           return;
         }
 
-        if (request.method === 'PATCH') {
+        if (request.method === 'PATCH' || request.method === 'DELETE') {
           response.writeHead(409, {
             'content-type': 'application/json',
             'tus-resumable': '1.0.0',
@@ -495,6 +501,8 @@ export class UploadsService implements OnModuleInit, OnModuleDestroy {
       // deliver it.
       enqueueDelivery(transaction, session.transferId, now);
     });
+    if (this.deliveries) this.deliveries.deliveryChanged();
+    else this.events?.publish({ type: 'deliveries.changed' });
     // What tus kept about the upload. A concurrent HEAD can use it until the
     // completed session above becomes visible.
     await rm(`${piece}.json`, { force: true });

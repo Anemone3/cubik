@@ -45,8 +45,6 @@ equipo. Falta:
       un espacio concreto.
 - [ ] Pausar una subida, y seguirla tras cerrar la pestaña sin volver a
       elegir el archivo.
-- [ ] **Pantalla de entregas**: qué espera en el buzón, qué falló y por qué
-      (`GET /deliveries` ya existe).
 - [ ] Descargar, compartir y enviar a la papelera lo seleccionado. Los tres
       botones están deshabilitados.
 - [ ] Renombrar, mover y borrar un archivo. No hay endpoint ni pantalla.
@@ -57,8 +55,12 @@ equipo. Falta:
 
 ### En el Root
 
-- [ ] **Reintentar o descartar una entrega fallida.** Hoy el archivo se queda
-      en el buzón con su espacio reservado para siempre.
+- [ ] **Guardar la orden de descarte para un destino apagado.** Hoy lo
+      recibido a medias en un equipo apagado, o con una versión anterior, se
+      queda hasta el barrido de 7 días.
+- [ ] Mostrar las entregas descartadas. Hoy desaparecen de la lista.
+- [ ] Tiempos de espera largos de nginx solo para `/api/uploads`. Hoy los
+      600 s valen para toda la API.
 - [ ] Aplicar la **cantidad máxima de archivos** de un espacio. Se guarda y no
       se usa.
 - [ ] Límite de tamaño del buzón y de subidas simultáneas por equipo.
@@ -199,9 +201,9 @@ varias cosas de arriba.
 
 ## Orden sugerido
 
-1. Revisar la subida desde el dashboard y probar todo entre dos equipos
-   reales (secciones 0 y 1).
-2. Pantalla de entregas, con reintentar y descartar.
+1. Probar todo entre dos equipos reales: subida, entrega, reintentar y
+   descartar (secciones 0 y 1).
+2. Renombrar, mover y borrar archivos desde el dashboard.
 3. Login: administrador, token inicial y credencial por dispositivo.
 4. Papelera, política de caché y archivos fijados.
 5. Restaurar respaldos y los demás destinos.

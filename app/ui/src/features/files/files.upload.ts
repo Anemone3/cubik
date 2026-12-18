@@ -5,7 +5,13 @@ import { apiUrl } from '@/shared/lib/http'
 
 import type { Storage } from './files.models'
 
-export type UploadState = 'pending' | 'uploading' | 'completed' | 'failed' | 'canceled'
+export type UploadState =
+  | 'pending'
+  | 'uploading'
+  | 'canceling'
+  | 'completed'
+  | 'failed'
+  | 'canceled'
 
 export interface UploadTask {
   id: string
@@ -32,17 +38,25 @@ interface TusErrorResponse {
   getStatus(): number
 }
 
+function uploadCode(error: unknown): string | null {
+  const response = (error as { originalResponse?: TusErrorResponse | null }).originalResponse
+  if (!response) return null
+
+  try {
+    const body = JSON.parse(response.getBody()) as { code?: unknown }
+    return typeof body.code === 'string' ? body.code : null
+  } catch {
+    return null
+  }
+}
+
 function uploadProblem(error: unknown): string {
   const response = (error as { originalResponse?: TusErrorResponse | null }).originalResponse
   if (!response) return 'La conexión se interrumpió antes de completar la subida.'
 
-  try {
-    const body = JSON.parse(response.getBody()) as { code?: string }
-    const message = body.code ? PROBLEMS[body.code] : undefined
-    if (message) return message
-  } catch {
-    // A proxy can answer plain text. The status below is still useful.
-  }
+  const code = uploadCode(error)
+  const message = code ? PROBLEMS[code] : undefined
+  if (message) return message
 
   return response.getStatus() === 503
     ? 'El Root no responde. La subida puede reintentarse cuando vuelva.'
@@ -61,6 +75,13 @@ export function createUploadTask(file: File): UploadTask {
 }
 
 export async function startUpload(task: UploadTask, storage: Storage): Promise<void> {
+  if (task.upload) {
+    task.attempt += 1
+    const previous = task.upload
+    task.upload = undefined
+    await previous.abort().catch(() => undefined)
+  }
+
   const attempt = ++task.attempt
   task.state = 'uploading'
   task.error = null
@@ -124,8 +145,26 @@ export async function startUpload(task: UploadTask, storage: Storage): Promise<v
 
 export async function cancelUpload(task: UploadTask): Promise<void> {
   task.attempt += 1
-  task.state = 'canceled'
-  task.error = null
-  await task.upload?.abort(true).catch(() => undefined)
+  const upload = task.upload
+
   task.upload = undefined
+  task.state = 'canceling'
+  task.error = null
+
+  if (!upload) {
+    task.state = 'canceled'
+    return
+  }
+
+  try {
+    await upload.abort(true)
+    task.state = 'canceled'
+  } catch (error) {
+    if (uploadCode(error) === 'upload_completed') {
+      task.progress = 100
+      task.state = 'completed'
+    } else {
+      task.state = 'canceled'
+    }
+  }
 }

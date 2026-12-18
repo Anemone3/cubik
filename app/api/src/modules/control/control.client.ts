@@ -34,6 +34,7 @@ import {
   CONTROL_PROTOCOL,
   ControlError,
   ControlPeer,
+  deliveryDiscardSchema,
   fileFailedAckSchema,
   filePreviewSchema,
   filePullSchema,
@@ -327,6 +328,17 @@ export class ControlClient implements OnApplicationBootstrap, OnModuleDestroy {
     type: string;
     data: unknown;
   }): Promise<unknown> {
+    if (type === 'file.discard') {
+      const discarded = deliveryDiscardSchema.safeParse(data);
+      if (!discarded.success) {
+        return Promise.reject(new ControlError('message_invalid'));
+      }
+      return this.agentOf(discarded.data.spaceId)
+        .then((agent) =>
+          this.targetFor(agent).discard(discarded.data.transferId),
+        )
+        .then(() => ({}));
+    }
     if (type === 'file.preview') {
       const preview = filePreviewSchema.safeParse(data);
       if (!preview.success)

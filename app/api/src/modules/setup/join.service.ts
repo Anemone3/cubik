@@ -232,12 +232,15 @@ export class JoinService {
    * Rejects when the Root does not answer. Any answer of its own resolves,
    * whatever its status.
    */
-  async requestRoot(path: string): ReturnType<TailscaleService['requestJson']> {
+  async requestRoot(
+    path: string,
+    init: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown } = {},
+  ): ReturnType<TailscaleService['requestJson']> {
     const link = this.rootLink.get();
 
     if (!link) throw new JoinException('not_a_member');
 
-    const response = await this.call(new URL(`${link.apiUrl}${path}`));
+    const response = await this.call(new URL(`${link.apiUrl}${path}`), init);
 
     // The Root's dashboard saying that nothing answered behind it.
     if (GATEWAY_ERRORS.has(response.status)) {
@@ -510,7 +513,7 @@ export class JoinService {
 
   private async call(
     url: URL,
-    init?: { method: 'POST'; body: unknown },
+    init?: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown },
   ): ReturnType<TailscaleService['requestJson']> {
     try {
       return await this.tailscaleService.requestJson(url, init);

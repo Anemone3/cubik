@@ -221,6 +221,19 @@ export class ControlHub
     }
   }
 
+  async discard(
+    deviceId: string,
+    transferId: string,
+    spaceId: string,
+  ): Promise<void> {
+    const session = this.sessions.get(deviceId);
+    if (!session || !this.isConnected(deviceId)) return;
+
+    await session.peer
+      .request('file.discard', { transferId, spaceId })
+      .catch(() => undefined);
+  }
+
   async pull(deviceId: string, pull: FilePull): Promise<void> {
     const session = this.sessions.get(deviceId);
     if (!session || !this.isConnected(deviceId)) {

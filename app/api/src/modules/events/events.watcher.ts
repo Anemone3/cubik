@@ -115,6 +115,13 @@ export class EventsWatcher implements OnModuleInit, OnModuleDestroy {
 
       return response.body;
     });
+    await this.notice('deliveries', async () => {
+      const response = await this.joinService.requestRoot(
+        '/deliveries/revision',
+      );
+
+      return response.body;
+    });
   }
 
   /** A state is said the first time it is known and each time it differs. */

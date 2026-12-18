@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 import { cloudRoutes } from '@/features/cloud/cloud.routes'
 import { devicesRoutes } from '@/features/devices/devices.routes'
+import { deliveriesRoutes } from '@/features/deliveries/deliveries.routes'
 import { filesRoutes } from '@/features/files/files.routes'
 import { homeRoutes } from '@/features/home/home.routes'
 import { onboardingRoutes } from '@/features/onboarding/onboarding.routes'
@@ -22,6 +23,7 @@ const router = createRouter({
       children: [
         ...homeRoutes,
         ...filesRoutes,
+        ...deliveriesRoutes,
         ...spacesRoutes,
         ...cloudRoutes,
         ...devicesRoutes,

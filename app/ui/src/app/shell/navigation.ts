@@ -42,6 +42,13 @@ export interface RailBrand {
 export const NAVIGATION_SECTIONS: NavigationSection[] = [
   { id: 'home', label: 'Inicio', iconPath: ICON.home, routeName: 'home', items: [] },
   { id: 'files', label: 'Archivos', iconPath: ICON.folder, routeName: 'files', items: [] },
+  {
+    id: 'deliveries',
+    label: 'Entregas',
+    iconPath: ICON.upload,
+    routeName: 'deliveries',
+    items: [],
+  },
   { id: 'spaces', label: 'Espacios', iconPath: ICON.hardDrive, routeName: 'spaces', items: [] },
   {
     id: 'cloud',

@@ -2,6 +2,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  Optional,
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
@@ -18,6 +19,7 @@ import {
   lt,
   lte,
   notLike,
+  or,
   sql,
 } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
@@ -40,6 +42,7 @@ import {
 } from '../../db/schema';
 import { splitSpacePath } from '../../space/incoming';
 import { ROOT_DEVICE_KIND } from '../devices/devices.schema';
+import { EventsService } from '../events/events.service';
 import type { Caller } from '../network/caller.service';
 import { SpaceException, SpacesService } from '../spaces/spaces.service';
 import {
@@ -58,6 +61,8 @@ import {
   type IncomingTarget,
   type SpaceAgent,
 } from './space-agent.client';
+
+class DeliveryTransitionLost extends Error {}
 
 export interface DeliveryIndex {
   recordDelivered(
@@ -86,6 +91,12 @@ export interface RemoteDestinations {
   isConnected(deviceId: string): boolean;
   /** Resolves once the computer took the offer. The result comes later. */
   offer(deviceId: string, offer: DeliveryOffer): Promise<void>;
+  /** Best-effort removal of bytes left from a discarded delivery. */
+  discard?(
+    deviceId: string,
+    transferId: string,
+    spaceId: string,
+  ): Promise<void>;
 }
 
 /** How a delivery that did not finish ended, as its destination tells it. */
@@ -145,6 +156,7 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
   private deliveryIndex: DeliveryIndex | null = null;
   private timer: NodeJS.Timeout | undefined;
   private ticking: Promise<void> | null = null;
+  private revision = Date.now();
 
   /** How often the queue is looked at. Events look at it sooner. */
   tickMs = 2_000;
@@ -164,6 +176,7 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
     @InjectDrizzle() private readonly database: Database,
     @Inject(RUNTIME_PATHS) paths: RuntimePaths,
     private readonly spacesService: SpacesService,
+    @Optional() private readonly events?: EventsService,
   ) {
     this.mailboxDir = join(paths.storageRoot, 'mailbox');
   }
@@ -357,8 +370,8 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
     if (!transfer || transfer.destinationDeviceId !== deviceId) {
       throw new DeliveryError('transfer_not_found', 'permanent');
     }
-    if (transfer.deliveredAt !== null) return;
-    if (transfer.stagedAt === null || transfer.canceledAt !== null) {
+    if (transfer.deliveredAt !== null || transfer.canceledAt !== null) return;
+    if (transfer.stagedAt === null) {
       throw new DeliveryError('transfer_not_pending', 'permanent');
     }
     if (stored.sha256 !== transfer.checksum) {
@@ -383,7 +396,28 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
 
     let indexed = false;
 
-    this.database.transaction((transaction) => {
+    const completed = this.database.transaction((transaction) => {
+      const changed =
+        transaction
+          .update(transfers)
+          .set({
+            deliveredAt: now,
+            stagingObjectKey: null,
+            destinationRelativePath: path,
+          })
+          .where(
+            and(
+              eq(transfers.id, stored.transferId),
+              isNull(transfers.deliveredAt),
+              isNull(transfers.canceledAt),
+            ),
+          )
+          .run().changes === 1;
+
+      // A discard won while file.stored was in flight. The file is already in
+      // the Space and its next normal scan will index it.
+      if (!changed) return false;
+
       if (
         this.deliveryIndex &&
         transfer.expectedSizeBytes !== null &&
@@ -399,21 +433,6 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
         });
       }
 
-      transaction
-        .update(transfers)
-        .set({
-          deliveredAt: now,
-          stagingObjectKey: null,
-          destinationRelativePath: path,
-        })
-        .where(
-          and(
-            eq(transfers.id, stored.transferId),
-            isNull(transfers.deliveredAt),
-            isNull(transfers.canceledAt),
-          ),
-        )
-        .run();
       transaction
         .update(jobs)
         .set({
@@ -440,7 +459,10 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
           ),
         )
         .run();
+      return true;
     });
+
+    if (!completed) return;
 
     // Only once the database says delivered. A crash in between leaves a
     // file nobody waits for, which the next start removes.
@@ -454,6 +476,7 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (indexed) this.deliveryIndex?.deliveryIndexed();
+    this.changed();
     this.logger.log(`Transfer ${stored.transferId} delivered`);
     for (const listener of this.deliveredListeners) listener(deviceId);
   }
@@ -525,6 +548,7 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
       .where(and(eq(jobs.id, job.id), eq(jobs.leaseOwner, job.leaseOwner)))
       .run();
 
+    this.changed();
     if (finished) {
       this.logger.warn(
         `Transfer ${failure.transferId} could not be delivered: ${failure.code}`,
@@ -660,17 +684,212 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
       .run();
   }
 
+  /** Test seams around the synchronous database transitions. */
+  beforeDiscardTransition: () => void = () => undefined;
+  beforeRetryTransition: () => Promise<void> = () => Promise.resolve();
+
+  /** Makes a failed delivery immediately runnable again. */
+  async retry(
+    transferId: string,
+    caller: Caller,
+    now: number = this.clock(),
+  ): Promise<void> {
+    const delivery = this.deliveryForAction(transferId, caller);
+
+    if (delivery.state !== 'failed') {
+      throw new DeliveryException('delivery_not_failed');
+    }
+    if (
+      !delivery.key ||
+      (await stat(join(this.mailboxDir, delivery.key)).catch(() => null))
+        ?.size !== delivery.size
+    ) {
+      throw new DeliveryException('mailbox_missing');
+    }
+
+    await this.beforeRetryTransition();
+    const changed =
+      this.database
+        .update(jobs)
+        .set({
+          runAt: now,
+          attemptCount: 0,
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          startedAt: null,
+          finishedAt: null,
+          outcome: null,
+          lastError: null,
+        })
+        .where(
+          and(
+            eq(jobs.kind, DELIVERY_JOB_KIND),
+            eq(jobs.idempotencyKey, transferId),
+            eq(jobs.outcome, 'failed'),
+            isNotNull(jobs.finishedAt),
+            isNull(jobs.leaseOwner),
+            inArray(
+              jobs.transferId,
+              this.database
+                .select({ id: transfers.id })
+                .from(transfers)
+                .where(
+                  and(
+                    eq(transfers.id, transferId),
+                    isNull(transfers.canceledAt),
+                    isNull(transfers.deliveredAt),
+                  ),
+                ),
+            ),
+          ),
+        )
+        .run().changes === 1;
+
+    if (!changed) throw new DeliveryException('delivery_not_failed');
+
+    this.changed();
+    void this.tick(now).catch((error: unknown) =>
+      this.logger.warn(errorText(error)),
+    );
+  }
+
+  /** Cancels a waiting or failed delivery and removes every copy in progress. */
+  async discard(
+    transferId: string,
+    caller: Caller,
+    now: number = this.clock(),
+  ): Promise<void> {
+    const delivery = this.deliveryForAction(transferId, caller);
+
+    if (delivery.canceledAt !== null) {
+      throw new DeliveryException('delivery_already_discarded');
+    }
+    if (delivery.deliveredAt !== null) {
+      throw new DeliveryException('delivery_already_delivered');
+    }
+    if (delivery.state === 'delivering') {
+      throw new DeliveryException('delivery_in_progress');
+    }
+
+    this.beforeDiscardTransition();
+    try {
+      this.database.transaction((transaction) => {
+        const jobChanged =
+          transaction
+            .update(jobs)
+            .set({
+              finishedAt: now,
+              outcome: 'discarded',
+              leaseOwner: null,
+              leaseExpiresAt: null,
+              lastError: null,
+            })
+            .where(
+              and(
+                eq(jobs.kind, DELIVERY_JOB_KIND),
+                eq(jobs.idempotencyKey, transferId),
+                isNull(jobs.leaseOwner),
+                or(isNull(jobs.outcome), eq(jobs.outcome, 'failed')),
+                inArray(
+                  jobs.transferId,
+                  transaction
+                    .select({ id: transfers.id })
+                    .from(transfers)
+                    .where(
+                      and(
+                        eq(transfers.id, transferId),
+                        isNull(transfers.canceledAt),
+                        isNull(transfers.deliveredAt),
+                      ),
+                    ),
+                ),
+              ),
+            )
+            .run().changes === 1;
+
+        if (!jobChanged) throw new DeliveryTransitionLost();
+
+        const transferChanged =
+          transaction
+            .update(transfers)
+            .set({ canceledAt: now, stagingObjectKey: null })
+            .where(
+              and(
+                eq(transfers.id, transferId),
+                isNull(transfers.canceledAt),
+                isNull(transfers.deliveredAt),
+              ),
+            )
+            .run().changes === 1;
+
+        if (!transferChanged) throw new DeliveryTransitionLost();
+
+        transaction
+          .update(storageReservations)
+          .set({ releasedAt: now })
+          .where(
+            and(
+              eq(storageReservations.transferId, transferId),
+              isNull(storageReservations.releasedAt),
+            ),
+          )
+          .run();
+      });
+    } catch (error) {
+      if (!(error instanceof DeliveryTransitionLost)) throw error;
+
+      const current = this.deliveryForAction(transferId, caller);
+      if (current.leaseOwner !== null) {
+        throw new DeliveryException('delivery_in_progress');
+      }
+      if (current.deliveredAt !== null) {
+        throw new DeliveryException('delivery_already_delivered');
+      }
+      if (current.canceledAt !== null) {
+        throw new DeliveryException('delivery_already_discarded');
+      }
+      throw new DeliveryException('delivery_in_progress');
+    }
+
+    if (delivery.key && OBJECT_KEY.test(delivery.key)) {
+      await rm(join(this.mailboxDir, delivery.key), { force: true });
+    }
+
+    if (delivery.destinationKind === ROOT_DEVICE_KIND) {
+      const agent = await this.agentOf(delivery.spaceId).catch(() => null);
+      if (agent) {
+        await this.targetFor(agent)
+          .discard(transferId)
+          .catch(() => undefined);
+      }
+    } else {
+      await this.remote
+        ?.discard?.(delivery.destinationDeviceId, transferId, delivery.spaceId)
+        .catch(() => undefined);
+    }
+
+    this.changed();
+  }
+
   /** The files that went through the mailbox, newest first. */
   list(caller: Caller): DeliverySummary[] {
-    if (caller.via !== 'local') throw new DeliveryException('local_only');
+    const callerDeviceId =
+      caller.via === 'local' ? null : deviceOfCaller(this.database, caller);
+
+    if (caller.via !== 'local' && !callerDeviceId) {
+      throw new DeliveryException('device_not_registered');
+    }
 
     const rows = this.database
       .select({
         transferId: transfers.id,
+        sourceDeviceId: transfers.sourceDeviceId,
         name: transfers.destinationRelativePath,
         sizeBytes: transfers.expectedSizeBytes,
         spaceId: storageLocations.locationKey,
+        spaceName: storageLocations.name,
         destinationDeviceId: transfers.destinationDeviceId,
+        destinationDeviceName: devices.name,
         destinationKind: devices.kind,
         stagedAt: transfers.stagedAt,
         deliveredAt: transfers.deliveredAt,
@@ -693,7 +912,18 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
           eq(jobs.idempotencyKey, transfers.id),
         ),
       )
-      .where(and(isNotNull(transfers.stagedAt), isNull(transfers.canceledAt)))
+      .where(
+        and(
+          isNotNull(transfers.stagedAt),
+          isNull(transfers.canceledAt),
+          callerDeviceId
+            ? or(
+                eq(transfers.sourceDeviceId, callerDeviceId),
+                eq(transfers.destinationDeviceId, callerDeviceId),
+              )
+            : undefined,
+        ),
+      )
       .orderBy(desc(transfers.stagedAt), asc(transfers.id))
       .limit(100)
       .all();
@@ -713,6 +943,11 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
         name: row.name,
         sizeBytes: row.sizeBytes,
         spaceId: row.spaceId,
+        spaceName: row.spaceName,
+        destinationDeviceName: row.destinationDeviceName,
+        destinationConnected:
+          row.destinationKind === ROOT_DEVICE_KIND ||
+          this.remote?.isConnected(row.destinationDeviceId) === true,
         destinationDeviceId:
           row.destinationKind === ROOT_DEVICE_KIND
             ? null
@@ -725,6 +960,80 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
         deliveredAt: row.deliveredAt,
       };
     });
+  }
+
+  private deliveryForAction(transferId: string, caller: Caller) {
+    const callerDeviceId =
+      caller.via === 'local' ? null : deviceOfCaller(this.database, caller);
+
+    if (caller.via !== 'local' && !callerDeviceId) {
+      throw new DeliveryException('device_not_registered');
+    }
+
+    const row = this.database
+      .select({
+        sourceDeviceId: transfers.sourceDeviceId,
+        destinationDeviceId: transfers.destinationDeviceId,
+        destinationKind: devices.kind,
+        spaceId: storageLocations.locationKey,
+        size: transfers.expectedSizeBytes,
+        key: transfers.stagingObjectKey,
+        deliveredAt: transfers.deliveredAt,
+        canceledAt: transfers.canceledAt,
+        leaseOwner: jobs.leaseOwner,
+        outcome: jobs.outcome,
+      })
+      .from(transfers)
+      .innerJoin(devices, eq(devices.id, transfers.destinationDeviceId))
+      .innerJoin(
+        storageLocations,
+        eq(storageLocations.id, transfers.destinationLocationId),
+      )
+      .leftJoin(
+        jobs,
+        and(
+          eq(jobs.kind, DELIVERY_JOB_KIND),
+          eq(jobs.idempotencyKey, transfers.id),
+        ),
+      )
+      .where(eq(transfers.id, transferId))
+      .get();
+
+    if (!row) throw new DeliveryException('transfer_not_found');
+    if (
+      callerDeviceId &&
+      row.sourceDeviceId !== callerDeviceId &&
+      row.destinationDeviceId !== callerDeviceId
+    ) {
+      throw new DeliveryException('transfer_not_found');
+    }
+
+    const state: DeliveryState =
+      row.deliveredAt !== null
+        ? 'delivered'
+        : row.outcome === 'failed'
+          ? 'failed'
+          : row.leaseOwner !== null
+            ? 'delivering'
+            : 'pending';
+
+    return { ...row, state };
+  }
+
+  deliveryChanged(): void {
+    this.changed();
+  }
+
+  getRevision(caller: Caller): { revision: number } {
+    if (caller.via !== 'local' && !deviceOfCaller(this.database, caller)) {
+      throw new DeliveryException('device_not_registered');
+    }
+    return { revision: this.revision };
+  }
+
+  private changed(): void {
+    this.revision = Math.max(this.revision + 1, Date.now());
+    this.events?.publish({ type: 'deliveries.changed' });
   }
 
   /** The Space's side of a delivery. A seam for tests. */
@@ -869,10 +1178,23 @@ export class DeliveriesService implements OnModuleInit, OnModuleDestroy {
             isNull(jobs.leaseOwner),
             isNull(jobs.finishedAt),
             lt(jobs.attemptCount, jobs.maxAttempts),
+            inArray(
+              jobs.transferId,
+              this.database
+                .select({ id: transfers.id })
+                .from(transfers)
+                .where(
+                  and(
+                    isNull(transfers.canceledAt),
+                    isNull(transfers.deliveredAt),
+                  ),
+                ),
+            ),
           ),
         )
         .run().changes === 1;
 
+    if (taken) this.changed();
     return taken ? attempt : null;
   }
 
