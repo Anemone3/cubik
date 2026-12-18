@@ -52,12 +52,18 @@ export class DeliveriesController {
     return this.deliveriesService.list(caller);
   }
 
+  /** A number that moves when a delivery changes. A member asks its Root. */
   @Get('revision')
   @Header('Cache-Control', 'no-store')
   async revision(@Req() request: CallerSource) {
-    return this.deliveriesService.getRevision(
-      await this.callerService.resolve(request),
-    );
+    const caller = await this.callerService.resolve(request);
+
+    if (this.setupService.getState().role === 'member') {
+      this.requireLocal(caller);
+      return this.fromRoot('/deliveries/revision');
+    }
+
+    return this.deliveriesService.getRevision(caller);
   }
 
   @Post(':transferId/retry')

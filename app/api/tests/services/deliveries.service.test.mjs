@@ -7,11 +7,12 @@ const DeliveriesController = pick(
   'DeliveriesController',
 );
 
-test('Un miembro releva listar, reintentar y descartar a su Root', async () => {
+test('Un miembro releva listar, la revisión, reintentar y descartar a su Root', async () => {
   const calls = [];
   const controller = new DeliveriesController(
     {
       list: () => assert.fail('the member must not read its local database'),
+      getRevision: () => assert.fail('the member has no deliveries of its own'),
       retry: () => assert.fail('the member must not retry locally'),
       discard: () => assert.fail('the member must not discard locally'),
     },
@@ -26,6 +27,7 @@ test('Un miembro releva listar, reintentar y descartar a su Root', async () => {
   );
 
   assert.deepEqual(await controller.list({ headers: {} }), { ok: true });
+  assert.deepEqual(await controller.revision({ headers: {} }), { ok: true });
   assert.deepEqual(
     await controller.retry({ headers: {} }, 'f4f21795-1598-4e0a-b444-37afdaa23d95'),
     { ok: true },
@@ -36,6 +38,7 @@ test('Un miembro releva listar, reintentar y descartar a su Root', async () => {
   );
   assert.deepEqual(calls, [
     ['/deliveries', 'GET'],
+    ['/deliveries/revision', 'GET'],
     ['/deliveries/f4f21795-1598-4e0a-b444-37afdaa23d95/retry', 'POST'],
     ['/deliveries/f4f21795-1598-4e0a-b444-37afdaa23d95', 'DELETE'],
   ]);

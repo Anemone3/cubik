@@ -26,8 +26,8 @@ Tres cosas que conviene saber antes de usarlo:
 - **No hay login.** La API acepta al propio equipo y a los dispositivos del
   cubículo identificados por Tailscale. No lo publiques fuera de `127.0.0.1` y
   de tu red de Tailscale.
-- **El dashboard sube archivos, y nada más.** Todavía no borra, mueve ni
-  comparte, y no muestra qué espera en el buzón.
+- **El dashboard sube archivos y muestra sus entregas, y poco más.** Todavía
+  no borra, mueve ni comparte archivos.
 - **El movimiento de archivos está probado con tests de servicio**, no entre
   dos computadoras reales ni en un navegador.
 

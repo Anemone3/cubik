@@ -59,6 +59,9 @@ equipo. Falta:
       recibido a medias en un equipo apagado, o con una versión anterior, se
       queda hasta el barrido de 7 días.
 - [ ] Mostrar las entregas descartadas. Hoy desaparecen de la lista.
+- [ ] Descartar un envío al que le falta su trabajo de entrega. Hoy responde
+      `delivery_in_progress` y no libera nada hasta el siguiente arranque,
+      que rehace el trabajo. Solo pasa si la fila se perdió.
 - [ ] Tiempos de espera largos de nginx solo para `/api/uploads`. Hoy los
       600 s valen para toda la API.
 - [ ] Aplicar la **cantidad máxima de archivos** de un espacio. Se guarda y no
